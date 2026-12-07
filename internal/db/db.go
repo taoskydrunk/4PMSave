@@ -1,20 +1,24 @@
-// Package db stores media items, searches and save jobs in SQLite.
+// Package db stores media items, watches (followed tags or searches), sync
+// runs and save jobs in PostgreSQL.
 package db
 
 import (
 	"context"
-	"database/sql"
-	"encoding/json"
+	"embed"
 	"errors"
 	"fmt"
+	"io/fs"
+	"sort"
 	"strings"
 	"time"
 
-	_ "modernc.org/sqlite"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // DefaultUserID is used until login exists. Keeping user_id in the schema
-// lets auth be added later without a migration of existing rows.
+// lets auth be added later without migrating existing rows.
 const DefaultUserID = 1
 
 const (
@@ -26,21 +30,31 @@ const (
 	TargetLocal = "local"
 )
 
-var ErrNotFound = errors.New("not found")
+// NewWindow is how long an item counts as new after it was first seen.
+const NewWindow = 24 * time.Hour
+
+var (
+	ErrNotFound  = errors.New("not found")
+	ErrDuplicate = errors.New("already exists")
+)
 
 type Item struct {
-	ID         int64     `json:"id"`
-	Platform   string    `json:"platform"`
-	ExternalID string    `json:"external_id"`
-	URL        string    `json:"url"`
-	MediaType  string    `json:"media_type"`
-	Caption    string    `json:"caption"`
-	Author     string    `json:"author"`
-	Hashtags   []string  `json:"hashtags"`
-	PostedAt   time.Time `json:"posted_at"`
-	ThumbURL   string    `json:"thumb_url"`
-	MediaURLs  []string  `json:"-"` // direct image links, when the source gives them
-	Save       *Save     `json:"save,omitempty"`
+	ID          int64     `json:"id"`
+	Platform    string    `json:"platform"`
+	ExternalID  string    `json:"external_id"`
+	URL         string    `json:"url"`
+	MediaType   string    `json:"media_type"`
+	Caption     string    `json:"caption"`
+	Author      string    `json:"author"`
+	Hashtags    []string  `json:"hashtags"`
+	PostedAt    time.Time `json:"posted_at"`
+	ThumbURL    string    `json:"thumb_url"`
+	ThumbPath   string    `json:"-"`
+	HasThumb    bool      `json:"has_thumb"` // a local copy of the cover exists
+	MediaURLs   []string  `json:"-"`         // direct image links, when the source gives them
+	FirstSeenAt time.Time `json:"first_seen_at"`
+	IsNew       bool      `json:"is_new"`
+	Save        *Save     `json:"save,omitempty"`
 }
 
 type Save struct {
@@ -53,233 +67,221 @@ type Save struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-type DB struct{ sql *sql.DB }
+type DB struct{ pool *pgxpool.Pool }
 
-const schema = `
-CREATE TABLE IF NOT EXISTS users (
-  id INTEGER PRIMARY KEY,
-  email TEXT
-);
-INSERT OR IGNORE INTO users (id, email) VALUES (1, NULL);
+//go:embed migrations/*.sql
+var migrations embed.FS
 
-CREATE TABLE IF NOT EXISTS media_items (
-  id INTEGER PRIMARY KEY,
-  platform TEXT NOT NULL,
-  external_id TEXT NOT NULL,
-  url TEXT NOT NULL,
-  media_type TEXT NOT NULL DEFAULT 'video',
-  caption TEXT NOT NULL DEFAULT '',
-  author TEXT NOT NULL DEFAULT '',
-  hashtags TEXT NOT NULL DEFAULT '[]',
-  posted_at TIMESTAMP,
-  thumb_url TEXT NOT NULL DEFAULT '',
-  fetched_at TIMESTAMP NOT NULL,
-  UNIQUE (platform, external_id)
-);
-CREATE INDEX IF NOT EXISTS idx_items_posted ON media_items (posted_at);
-
-CREATE TABLE IF NOT EXISTS searches (
-  id INTEGER PRIMARY KEY,
-  platform TEXT NOT NULL,
-  query TEXT NOT NULL,
-  fetched_at TIMESTAMP NOT NULL,
-  UNIQUE (platform, query)
-);
-
-CREATE TABLE IF NOT EXISTS search_results (
-  search_id INTEGER NOT NULL REFERENCES searches(id) ON DELETE CASCADE,
-  item_id INTEGER NOT NULL REFERENCES media_items(id) ON DELETE CASCADE,
-  PRIMARY KEY (search_id, item_id)
-);
-
-CREATE TABLE IF NOT EXISTS saves (
-  id INTEGER PRIMARY KEY,
-  user_id INTEGER NOT NULL DEFAULT 1 REFERENCES users(id),
-  item_id INTEGER NOT NULL REFERENCES media_items(id) ON DELETE CASCADE,
-  target TEXT NOT NULL,
-  status TEXT NOT NULL,
-  file_path TEXT NOT NULL DEFAULT '',
-  error TEXT NOT NULL DEFAULT '',
-  created_at TIMESTAMP NOT NULL,
-  updated_at TIMESTAMP NOT NULL,
-  UNIQUE (user_id, item_id, target)
-);
-`
-
-func Open(path string) (*DB, error) {
-	dsn := "file:" + path + "?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)"
-	s, err := sql.Open("sqlite", dsn)
+func Open(ctx context.Context, url string) (*DB, error) {
+	pool, err := pgxpool.New(ctx, url)
 	if err != nil {
 		return nil, err
 	}
-	s.SetMaxOpenConns(1) // SQLite: one writer; avoids SQLITE_BUSY under concurrent workers
-	if _, err := s.Exec(schema); err != nil {
-		s.Close()
+	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("connect %s: %w (is the database running? docker compose up -d)", redact(url), err)
+	}
+	d := &DB{pool: pool}
+	if err := d.migrate(ctx); err != nil {
+		pool.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
-	if err := addColumn(s, "media_items", "media_urls", "TEXT NOT NULL DEFAULT '[]'"); err != nil {
-		s.Close()
-		return nil, fmt.Errorf("migrate: %w", err)
-	}
-	return &DB{sql: s}, nil
+	return d, nil
 }
 
-func (d *DB) Close() error { return d.sql.Close() }
+func (d *DB) Close() { d.pool.Close() }
 
-// addColumn adds a column to a table created by an older version.
-func addColumn(s *sql.DB, table, col, def string) error {
-	rows, err := s.Query(`SELECT name FROM pragma_table_info(?)`, table)
+// migrate applies embedded migrations in name order, once each.
+func (d *DB) migrate(ctx context.Context) error {
+	if _, err := d.pool.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`); err != nil {
+		return err
+	}
+	names, err := fs.Glob(migrations, "migrations/*.sql")
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
+	sort.Strings(names)
+	for _, name := range names {
+		var done bool
+		if err := d.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE name=$1)`, name).Scan(&done); err != nil {
 			return err
 		}
-		if name == col {
-			return nil
+		if done {
+			continue
+		}
+		sql, _ := migrations.ReadFile(name)
+		err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, string(sql)); err != nil {
+				return fmt.Errorf("%s: %w", name, err)
+			}
+			_, err := tx.Exec(ctx, `INSERT INTO schema_migrations (name) VALUES ($1)`, name)
+			return err
+		})
+		if err != nil {
+			return err
 		}
 	}
-	rows.Close()
-	_, err = s.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + col + ` ` + def)
+	return nil
+}
+
+func redact(url string) string {
+	if i := strings.Index(url, "@"); i > 0 {
+		if j := strings.Index(url, "://"); j > 0 && j < i {
+			return url[:j+3] + "***" + url[i:]
+		}
+	}
+	return url
+}
+
+// UpsertItems inserts new items and refreshes known ones; a field the new
+// data leaves empty keeps its stored value, since sources differ in detail. It returns the ids
+// in input order and which of them were inserted for the first time.
+func (d *DB) UpsertItems(ctx context.Context, items []Item) (ids []int64, inserted []bool, err error) {
+	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		for _, it := range items {
+			var id int64
+			var isNew bool
+			tags := normalizeTags(it.Hashtags)
+			media := it.MediaURLs
+			if media == nil {
+				media = []string{}
+			}
+			err := tx.QueryRow(ctx, `INSERT INTO media_items
+				(platform, external_id, url, media_type, caption, author, hashtags, posted_at, thumb_url, media_urls)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+				ON CONFLICT (platform, external_id) DO UPDATE SET
+				  url=EXCLUDED.url, media_type=EXCLUDED.media_type,
+				  caption=COALESCE(NULLIF(EXCLUDED.caption, ''), media_items.caption),
+				  author=COALESCE(NULLIF(EXCLUDED.author, ''), media_items.author),
+				  hashtags=CASE WHEN cardinality(EXCLUDED.hashtags) > 0 THEN EXCLUDED.hashtags ELSE media_items.hashtags END,
+				  posted_at=COALESCE(EXCLUDED.posted_at, media_items.posted_at),
+				  thumb_url=COALESCE(NULLIF(EXCLUDED.thumb_url, ''), media_items.thumb_url),
+				  media_urls=CASE WHEN cardinality(EXCLUDED.media_urls) > 0 THEN EXCLUDED.media_urls ELSE media_items.media_urls END,
+				  fetched_at=now()
+				RETURNING id, (xmax = 0)`,
+				it.Platform, it.ExternalID, it.URL, it.MediaType, it.Caption, it.Author, tags, nullTime(it.PostedAt), it.ThumbURL, media).Scan(&id, &isNew)
+			if err != nil {
+				return fmt.Errorf("upsert %s/%s: %w", it.Platform, it.ExternalID, err)
+			}
+			ids = append(ids, id)
+			inserted = append(inserted, isNew)
+		}
+		return nil
+	})
+	return ids, inserted, err
+}
+
+func normalizeTags(tags []string) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, t := range tags {
+		t = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(t), "#"))
+		if t != "" && !seen[t] {
+			seen[t] = true
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func (d *DB) SetThumbPath(ctx context.Context, itemID int64, path string) error {
+	_, err := d.pool.Exec(ctx, `UPDATE media_items SET thumb_path=$2 WHERE id=$1`, itemID, path)
 	return err
 }
 
-// RecentSearch returns the cached items of a search fetched after since.
-func (d *DB) RecentSearch(ctx context.Context, platform, query string, since time.Time) ([]Item, bool, error) {
-	var id int64
-	var fetched time.Time
-	err := d.sql.QueryRowContext(ctx, `SELECT id, fetched_at FROM searches WHERE platform=? AND query=?`, platform, query).Scan(&id, &fetched)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && fetched.Before(since)) {
-		return nil, false, nil
-	}
-	if err != nil {
-		return nil, false, err
-	}
-	items, err := d.listItems(ctx, `JOIN search_results sr ON sr.item_id = m.id WHERE sr.search_id = ?`, []any{id}, "newest")
-	return items, true, err
-}
-
-// StoreSearch upserts items and records them as the result of the search.
-func (d *DB) StoreSearch(ctx context.Context, platform, query string, items []Item) ([]Item, error) {
-	tx, err := d.sql.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	now := time.Now().UTC()
-	var sid int64
-	err = tx.QueryRowContext(ctx, `INSERT INTO searches (platform, query, fetched_at) VALUES (?, ?, ?)
-		ON CONFLICT(platform, query) DO UPDATE SET fetched_at=excluded.fetched_at RETURNING id`, platform, query, now).Scan(&sid)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM search_results WHERE search_id=?`, sid); err != nil {
-		return nil, err
-	}
-	for _, it := range items {
-		tags, _ := json.Marshal(it.Hashtags)
-		if it.MediaURLs == nil {
-			it.MediaURLs = []string{}
-		}
-		media, _ := json.Marshal(it.MediaURLs)
-		var id int64
-		err := tx.QueryRowContext(ctx, `INSERT INTO media_items
-			(platform, external_id, url, media_type, caption, author, hashtags, posted_at, thumb_url, media_urls, fetched_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(platform, external_id) DO UPDATE SET
-			  url=excluded.url, media_type=excluded.media_type, caption=excluded.caption, author=excluded.author,
-			  hashtags=excluded.hashtags, posted_at=excluded.posted_at, thumb_url=excluded.thumb_url, media_urls=excluded.media_urls, fetched_at=excluded.fetched_at
-			RETURNING id`,
-			it.Platform, it.ExternalID, it.URL, it.MediaType, it.Caption, it.Author, string(tags), nullTime(it.PostedAt), it.ThumbURL, string(media), now).Scan(&id)
-		if err != nil {
-			return nil, fmt.Errorf("upsert %s/%s: %w", it.Platform, it.ExternalID, err)
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO search_results (search_id, item_id) VALUES (?, ?)`, sid, id); err != nil {
-			return nil, err
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return d.listItems(ctx, `JOIN search_results sr ON sr.item_id = m.id WHERE sr.search_id = ?`, []any{sid}, "newest")
-}
-
-type LibraryFilter struct {
+// ItemFilter selects items for search and the library.
+type ItemFilter struct {
+	Query    string // "#tag" matches a hashtag; words match caption, author or hashtag
 	Platform string
-	Hashtag  string // without '#'
-	Status   string // "" (downloaded only), "all", "unsaved", or a save status
-	Sort     string // "newest" (default) or "oldest"
+	WatchID  int64
+	Status   string // "" any, "saved" (downloaded), "unsaved", or a save status
+	OnlyNew  bool
+	Sort     string // "newest" (default) or "oldest", by post date
+	Limit    int    // default 200
 }
 
-func (d *DB) Library(ctx context.Context, f LibraryFilter) ([]Item, error) {
+func (d *DB) Items(ctx context.Context, f ItemFilter) ([]Item, error) {
 	var where []string
 	var args []any
-	if f.Platform != "" {
-		where = append(where, `m.platform = ?`)
-		args = append(args, f.Platform)
+	arg := func(v any) string {
+		args = append(args, v)
+		return fmt.Sprintf("$%d", len(args))
 	}
-	if f.Hashtag != "" {
-		where = append(where, `EXISTS (SELECT 1 FROM json_each(m.hashtags) WHERE lower(value) = lower(?))`)
-		args = append(args, strings.TrimPrefix(f.Hashtag, "#"))
+	if f.Platform != "" {
+		where = append(where, "m.platform = "+arg(f.Platform))
+	}
+	if q := strings.TrimSpace(f.Query); q != "" {
+		if tag, ok := strings.CutPrefix(q, "#"); ok {
+			where = append(where, arg(strings.ToLower(tag))+" = ANY(m.hashtags)")
+		} else {
+			for _, w := range strings.Fields(q) {
+				p := arg("%" + strings.ToLower(w) + "%")
+				where = append(where, "(lower(m.caption) LIKE "+p+" OR lower(m.author) LIKE "+p+" OR EXISTS (SELECT 1 FROM unnest(m.hashtags) h WHERE h LIKE "+p+"))")
+			}
+		}
+	}
+	if f.WatchID != 0 {
+		where = append(where, "EXISTS (SELECT 1 FROM watch_items wi WHERE wi.item_id = m.id AND wi.watch_id = "+arg(f.WatchID)+")")
 	}
 	switch f.Status {
-	case "", "saved":
-		where = append(where, `s.status = 'done'`)
-	case "all":
+	case "":
+	case "saved":
+		where = append(where, "s.status = 'done'")
 	case "unsaved":
-		where = append(where, `s.id IS NULL`)
+		where = append(where, "s.id IS NULL")
 	default:
-		where = append(where, `s.status = ?`)
-		args = append(args, f.Status)
+		where = append(where, "s.status = "+arg(f.Status))
+	}
+	if f.OnlyNew {
+		where = append(where, "m.first_seen_at > now() - "+arg(NewWindow.String())+"::interval")
 	}
 	clause := ""
 	if len(where) > 0 {
 		clause = "WHERE " + strings.Join(where, " AND ")
 	}
-	return d.listItems(ctx, clause, args, f.Sort)
-}
-
-func (d *DB) listItems(ctx context.Context, clause string, args []any, sort string) ([]Item, error) {
 	order := "DESC"
-	if sort == "oldest" {
+	if f.Sort == "oldest" {
 		order = "ASC"
 	}
-	q := `SELECT m.id, m.platform, m.external_id, m.url, m.media_type, m.caption, m.author, m.hashtags, m.posted_at, m.thumb_url, m.media_urls,
+	limit := f.Limit
+	if limit <= 0 || limit > 1000 {
+		limit = 200
+	}
+	return d.queryItems(ctx, clause+" ORDER BY m.posted_at "+order+" NULLS LAST, m.id "+order+" LIMIT "+fmt.Sprint(limit), args...)
+}
+
+func (d *DB) queryItems(ctx context.Context, tail string, args ...any) ([]Item, error) {
+	q := `SELECT m.id, m.platform, m.external_id, m.url, m.media_type, m.caption, m.author, m.hashtags, m.posted_at,
+		m.thumb_url, m.thumb_path, m.media_urls, m.first_seen_at,
 		s.id, s.target, s.status, s.file_path, s.error, s.updated_at
 		FROM media_items m
 		LEFT JOIN saves s ON s.item_id = m.id AND s.user_id = ` + fmt.Sprint(DefaultUserID) + ` AND s.target = '` + TargetLocal + `'
-		` + clause + `
-		ORDER BY m.posted_at IS NULL, m.posted_at ` + order + `, m.id ` + order
-	rows, err := d.sql.QueryContext(ctx, q, args...)
+		` + tail
+	rows, err := d.pool.Query(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	items := []Item{}
+	now := time.Now()
 	for rows.Next() {
 		var it Item
-		var tags, media string
-		var posted sql.NullTime
-		var sid sql.NullInt64
-		var target, status, path, serr sql.NullString
-		var updated sql.NullTime
-		if err := rows.Scan(&it.ID, &it.Platform, &it.ExternalID, &it.URL, &it.MediaType, &it.Caption, &it.Author, &tags, &posted, &it.ThumbURL, &media,
+		var posted *time.Time
+		var sid *int64
+		var target, status, path, serr *string
+		var updated *time.Time
+		if err := rows.Scan(&it.ID, &it.Platform, &it.ExternalID, &it.URL, &it.MediaType, &it.Caption, &it.Author, &it.Hashtags, &posted,
+			&it.ThumbURL, &it.ThumbPath, &it.MediaURLs, &it.FirstSeenAt,
 			&sid, &target, &status, &path, &serr, &updated); err != nil {
 			return nil, err
 		}
-		_ = json.Unmarshal([]byte(tags), &it.Hashtags)
-		_ = json.Unmarshal([]byte(media), &it.MediaURLs)
-		if it.Hashtags == nil {
-			it.Hashtags = []string{}
+		if posted != nil {
+			it.PostedAt = *posted
 		}
-		if posted.Valid {
-			it.PostedAt = posted.Time
-		}
-		if sid.Valid {
-			it.Save = &Save{ID: sid.Int64, ItemID: it.ID, Target: target.String, Status: status.String, FilePath: path.String, Error: serr.String, UpdatedAt: updated.Time}
+		it.HasThumb = it.ThumbPath != ""
+		it.IsNew = now.Sub(it.FirstSeenAt) < NewWindow
+		if sid != nil {
+			it.Save = &Save{ID: *sid, ItemID: it.ID, Target: *target, Status: *status, FilePath: *path, Error: *serr, UpdatedAt: *updated}
 		}
 		items = append(items, it)
 	}
@@ -287,7 +289,7 @@ func (d *DB) listItems(ctx context.Context, clause string, args []any, sort stri
 }
 
 func (d *DB) GetItem(ctx context.Context, id int64) (Item, error) {
-	items, err := d.listItems(ctx, `WHERE m.id = ?`, []any{id}, "newest")
+	items, err := d.queryItems(ctx, "WHERE m.id = $1", id)
 	if err != nil {
 		return Item{}, err
 	}
@@ -297,71 +299,58 @@ func (d *DB) GetItem(ctx context.Context, id int64) (Item, error) {
 	return items[0], nil
 }
 
-// QueueSave creates a local save job, or re-queues a failed one.
-// It returns the save and whether a new job must be dispatched.
+// QueueSave creates a local save job, or re-queues a failed one. It returns
+// the save and whether a job must be dispatched.
 func (d *DB) QueueSave(ctx context.Context, itemID int64) (Save, bool, error) {
-	now := time.Now().UTC()
-	res, err := d.sql.ExecContext(ctx, `INSERT INTO saves (user_id, item_id, target, status, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?)
-		ON CONFLICT(user_id, item_id, target) DO UPDATE SET status=excluded.status, error='', updated_at=excluded.updated_at
-		WHERE saves.status = 'failed'`,
-		DefaultUserID, itemID, TargetLocal, StatusQueued, now, now)
+	tag, err := d.pool.Exec(ctx, `INSERT INTO saves (user_id, item_id, target, status) VALUES ($1, $2, $3, $4)
+		ON CONFLICT (user_id, item_id, target) DO UPDATE SET status=EXCLUDED.status, error='', updated_at=now()
+		WHERE saves.status = 'failed'`, DefaultUserID, itemID, TargetLocal, StatusQueued)
 	if err != nil {
+		var pg *pgconn.PgError
+		if errors.As(err, &pg) && pg.Code == "23503" {
+			return Save{}, false, ErrNotFound
+		}
 		return Save{}, false, err
 	}
-	n, _ := res.RowsAffected()
-	s, err := d.saveByItem(ctx, itemID)
-	return s, n > 0, err
-}
-
-func (d *DB) saveByItem(ctx context.Context, itemID int64) (Save, error) {
-	return d.scanSave(d.sql.QueryRowContext(ctx, `SELECT id, item_id, target, status, file_path, error, updated_at FROM saves
-		WHERE user_id=? AND item_id=? AND target=?`, DefaultUserID, itemID, TargetLocal))
+	s, err := d.scanSave(d.pool.QueryRow(ctx, `SELECT id, item_id, target, status, file_path, error, updated_at FROM saves
+		WHERE user_id=$1 AND item_id=$2 AND target=$3`, DefaultUserID, itemID, TargetLocal))
+	return s, tag.RowsAffected() > 0, err
 }
 
 func (d *DB) GetSave(ctx context.Context, id int64) (Save, error) {
-	return d.scanSave(d.sql.QueryRowContext(ctx, `SELECT id, item_id, target, status, file_path, error, updated_at FROM saves WHERE id=?`, id))
+	return d.scanSave(d.pool.QueryRow(ctx, `SELECT id, item_id, target, status, file_path, error, updated_at FROM saves WHERE id=$1`, id))
 }
 
-func (d *DB) scanSave(row *sql.Row) (Save, error) {
+func (d *DB) scanSave(row pgx.Row) (Save, error) {
 	var s Save
 	err := row.Scan(&s.ID, &s.ItemID, &s.Target, &s.Status, &s.FilePath, &s.Error, &s.UpdatedAt)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return s, ErrNotFound
 	}
 	return s, err
 }
 
 func (d *DB) UpdateSave(ctx context.Context, id int64, status, filePath, errMsg string) error {
-	_, err := d.sql.ExecContext(ctx, `UPDATE saves SET status=?, file_path=?, error=?, updated_at=? WHERE id=?`,
-		status, filePath, errMsg, time.Now().UTC(), id)
+	_, err := d.pool.Exec(ctx, `UPDATE saves SET status=$2, file_path=$3, error=$4, updated_at=now() WHERE id=$1`, id, status, filePath, errMsg)
 	return err
 }
 
 // PendingSaves returns jobs left unfinished by a previous run, reset to queued.
 func (d *DB) PendingSaves(ctx context.Context) ([]int64, error) {
-	if _, err := d.sql.ExecContext(ctx, `UPDATE saves SET status='queued' WHERE status='downloading'`); err != nil {
+	if _, err := d.pool.Exec(ctx, `UPDATE saves SET status='queued' WHERE status='downloading'`); err != nil {
 		return nil, err
 	}
-	rows, err := d.sql.QueryContext(ctx, `SELECT id FROM saves WHERE status='queued' ORDER BY id`)
+	rows, err := d.pool.Query(ctx, `SELECT id FROM saves WHERE status='queued' ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
+	return pgx.CollectRows(rows, pgx.RowTo[int64])
 }
 
-func nullTime(t time.Time) any {
+func nullTime(t time.Time) *time.Time {
 	if t.IsZero() {
 		return nil
 	}
-	return t.UTC()
+	u := t.UTC()
+	return &u
 }

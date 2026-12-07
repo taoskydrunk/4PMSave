@@ -15,8 +15,10 @@ import (
 	"github.com/taoskydrunk/4pmsave/internal/config"
 	"github.com/taoskydrunk/4pmsave/internal/db"
 	"github.com/taoskydrunk/4pmsave/internal/downloader"
+	"github.com/taoskydrunk/4pmsave/internal/legacy"
 	"github.com/taoskydrunk/4pmsave/internal/server"
 	"github.com/taoskydrunk/4pmsave/internal/sources"
+	"github.com/taoskydrunk/4pmsave/internal/watch"
 )
 
 func main() {
@@ -38,14 +40,28 @@ func main() {
 			log.Fatal(err)
 		}
 	}
-	store, err := db.Open(filepath.Join(cfg.DataDir, "4pmsave.db"))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	store, err := db.Open(ctx, cfg.DatabaseURL)
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer store.Close()
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	// one-off: 4pmsave import-sqlite [path]  (data from v0.0.2 and earlier)
+	if len(os.Args) > 1 && os.Args[1] == "import-sqlite" {
+		path := filepath.Join(cfg.DataDir, "4pmsave.db")
+		if len(os.Args) > 2 {
+			path = os.Args[2]
+		}
+		st, err := legacy.ImportSQLite(ctx, path, store)
+		if err != nil {
+			log.Fatalf("import %s: %v", path, err)
+		}
+		log.Printf("imported %d items and %d saves from %s", st.Items, st.Saves, path)
+		return
+	}
 
 	dl := downloader.New(store, cfg.DownloadDir, cfg.YtDlpPath, cfg.GalleryDlPath)
 	if err := dl.Start(ctx, cfg.Workers); err != nil {
@@ -64,13 +80,20 @@ func main() {
 	log.Printf("TikTok search: %s (Apify fallback: %v)", cfg.TikTokSource, cfg.TikTokSource == "browser" && cfg.TikTokFallback && cfg.ApifyToken != "")
 	facebook := sources.NewFacebookApify(cfg.ApifyToken, cfg.FacebookActor, cfg.FacebookInput)
 	facebook.BaseURL = cfg.ApifyBaseURL
+	srcs := map[string]sources.Source{tiktok.Platform(): tiktok, facebook.Platform(): facebook}
+	thumbDir := filepath.Join(cfg.DataDir, "thumbs")
+	syncer := watch.New(store, srcs, dl, thumbDir)
+	if err := syncer.Start(ctx, cfg.Scheduler); err != nil {
+		log.Fatal(err)
+	}
+	log.Printf("scheduler: %v", cfg.Scheduler)
 	srv := &server.Server{
 		DB:          store,
-		Sources:     map[string]sources.Source{tiktok.Platform(): tiktok, facebook.Platform(): facebook},
+		Platforms:   []string{"tiktok", "facebook"},
+		Syncer:      syncer,
 		Downloads:   dl,
-		CacheTTL:    cfg.SearchCacheTTL,
-		SearchLimit: cfg.SearchLimit,
 		DownloadDir: cfg.DownloadDir,
+		ThumbDir:    thumbDir,
 	}
 	httpSrv := &http.Server{Addr: cfg.Addr, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {

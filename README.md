@@ -1,45 +1,62 @@
 # 4PMSave
 
-เว็บแอปส่วนตัวสำหรับค้นหาวิดีโอและรูป public ด้วยคำค้นหรือ #hashtag เรียงตามวันที่โพสต์ แล้วบันทึกลงเครื่อง พร้อมสถานะว่าชิ้นไหนบันทึกแล้ว
+เว็บแอปส่วนตัวสำหรับติดตาม #hashtag หรือคำค้นบน TikTok และ Facebook ระบบจะ sync โพสต์วิดีโอและรูปที่เป็น public เก็บไว้ในฐานข้อมูลตามรอบเวลา ค้นและเรียงตามวันที่ได้ทันที แล้วบันทึกลงเครื่องพร้อมสถานะว่าชิ้นไหนโหลดแล้ว
 
-ตอนนี้รองรับ **TikTok** (ค้นเองผ่าน Chrome บนเครื่อง หรือผ่าน Apify) และ **Facebook** (ผ่าน Apify) และ **บันทึกลงเครื่อง** แผนทั้งหมดดูใน [docs/plan.md](docs/plan.md)
+แผนทั้งหมดดูใน [docs/plan.md](docs/plan.md)
+
+## หลักการทำงาน
+
+```
+ติดตาม (#tag / คำค้น) ──scheduler / ปุ่ม Sync──▶ scraper ──▶ PostgreSQL ◀── หน้าค้นหา / คลัง
+                                                (TikTok: Chrome บนเครื่อง, Facebook: Apify)
+```
+
+- หน้าค้นหาอ่านจากฐานข้อมูลเท่านั้น จึงตอบทันทีและไม่เสียเครดิต
+- ถ้าค้นคำที่ยังไม่ได้ติดตาม จะมีปุ่ม "ติดตาม + sync ตอนนี้"
+- Sync ทำทีละรายการ และเว้นช่วงแบบสุ่มเมื่อเป็นแพลตฟอร์มเดียวกัน เพื่อลดโอกาสโดนบล็อก รอบถัดไปจะสุ่มคลาดเคลื่อน ±10%
+- Scheduler อยู่ในแอป ทำงานเฉพาะตอนแอปเปิดอยู่ และเมื่อเปิดแอปจะ sync รายการที่เลยเวลาไปแล้วทันที
+- รูปปกถูกเก็บลงเครื่องตอน sync เพราะลิงก์ของแพลตฟอร์มหมดอายุ
+- ป้าย "ใหม่" คือโพสต์ที่เจอครั้งแรกภายใน 24 ชม.
 
 ## ติดตั้งบน Mac
 
 ```sh
 brew install go yt-dlp gallery-dl
-brew install --cask google-chrome   # ถ้ายังไม่มี Chrome
-cp .env.example .env   # แล้วใส่ APIFY_TOKEN
-go run ./cmd/4pmsave
+brew install --cask docker google-chrome   # ถ้ายังไม่มี
+cp .env.example .env
+make run            # = docker compose up -d --wait แล้ว go run ./cmd/4pmsave
 ```
 
-เปิด <http://127.0.0.1:8080>
+เปิด <http://127.0.0.1:8080> แล้วไปที่แท็บ **ติดตาม**
 
-- **TikTok แบบไม่ใช้ Apify (`TIKTOK_SOURCE=browser`, ค่าเริ่มต้น):** แอปเปิด Chrome แบบซ่อนหน้าต่าง เข้า tiktok.com แล้วอ่านข้อมูลที่หน้าเว็บโหลดมาเอง ไม่ต้องจ่ายเงินและไม่ต้องใช้ token
-  - ต้องใช้ IP บ้าน ถ้ารันบน cloud จะโดน TikTok บล็อก
-  - ถ้าเจอ captcha: ตั้ง `TIKTOK_BROWSER_HEADLESS=false` แล้วค้นใหม่ จะเห็นหน้าต่าง Chrome ให้แก้ captcha (หรือ login ถ้าค้นด้วยคำแล้วไม่เจอ) ครั้งเดียว Chrome profile ที่ `~/.4pmsave/chrome-profile` จะจำไว้
-  - ค้นด้วย `#hashtag` เสถียรกว่าค้นด้วยคำ
-  - ถ้ามี `APIFY_TOKEN` และ browser หาไม่เจอ จะลอง Apify ต่อให้อัตโนมัติ (ปิดได้ด้วย `TIKTOK_FALLBACK_APIFY=false`)
-- `APIFY_TOKEN`: ใช้กับ Facebook และเป็นตัวสำรองของ TikTok สมัคร [Apify](https://apify.com) (มีเครดิตฟรีรายเดือน) แล้วเอา token จาก Settings → API & Integrations
-- ไฟล์บันทึกไว้ที่ `~/Downloads/4PMSave/<platform>/` ส่วน database อยู่ที่ `~/.4pmsave/4pmsave.db`
-- ค้นคำเดิมภายใน 6 ชม. จะใช้ cache ไม่เสียเครดิต (ติ๊ก "ไม่ใช้ cache" เพื่อดึงใหม่)
-- Facebook ใช้ actor `scraper_one~facebook-posts-search` เป็นค่าเริ่มต้น (ราว $2 ต่อ 1,000 โพสต์) และเก็บเฉพาะโพสต์ที่มีวิดีโอหรือรูป เปลี่ยน actor ได้ด้วย `APIFY_FACEBOOK_ACTOR` / `APIFY_FACEBOOK_INPUT`
-- วิดีโอใช้ `yt-dlp` ส่วนโพสต์รูปของ Facebook โหลดจากลิงก์รูปตรงๆ (ลิงก์หมดอายุในไม่กี่วัน ถ้าโหลดไม่ได้ให้ค้นใหม่) และโพสต์รูปของ TikTok ใช้ `gallery-dl` ถ้าดาวน์โหลดเริ่มพัง ให้ลอง `brew upgrade yt-dlp gallery-dl` ก่อน
+- **ฐานข้อมูล:** PostgreSQL 17 ผ่าน `docker-compose.yml` (เปิดเฉพาะ `127.0.0.1:5432`, ข้อมูลอยู่ใน volume `pgdata`) ส่วนตัวแอปรันบน Mac ตรงๆ เพราะต้องเปิด Chrome และใช้ IP บ้าน
+- **ย้ายข้อมูลจาก v0.0.2 (SQLite):** `make import-sqlite` ครั้งเดียว รันซ้ำได้ไม่ซ้ำข้อมูล
+- **TikTok (`TIKTOK_SOURCE=browser`, ค่าเริ่มต้น):** เปิด Chrome แบบซ่อนหน้าต่างแล้วอ่านข้อมูลจาก tiktok.com เอง ฟรีและไม่ต้องใช้ token
+  - ต้องใช้ IP บ้าน ถ้ารันบน cloud จะโดนบล็อก
+  - ถ้าเจอ captcha: ตั้ง `TIKTOK_BROWSER_HEADLESS=false` แล้วกด Sync จะเห็นหน้าต่าง Chrome ให้แก้ captcha หรือ login ครั้งเดียว profile ที่ `~/.4pmsave/chrome-profile` จะจำไว้
+  - `#hashtag` เสถียรกว่าคำค้น
+  - ถ้ามี `APIFY_TOKEN` และ Chrome หาไม่เจอ จะลอง Apify ต่อ (ปิดด้วย `TIKTOK_FALLBACK_APIFY=false`)
+- **Facebook:** ใช้ Apify actor `scraper_one~facebook-posts-search` (ราว $2 ต่อ 1,000 โพสต์) ทุกรอบ sync เสียเครดิต จึงควรตั้ง "ครั้งละ" ให้น้อยและความถี่ให้ห่าง เปลี่ยน actor ได้ด้วย `APIFY_FACEBOOK_ACTOR` / `APIFY_FACEBOOK_INPUT`
+- **ดาวน์โหลด:** วิดีโอใช้ `yt-dlp` โพสต์รูปโหลดจากลิงก์ตรง (หรือ `gallery-dl`) ไฟล์อยู่ที่ `~/Downloads/4PMSave/<platform>/` ถ้าดาวน์โหลดเริ่มพัง ลอง `brew upgrade yt-dlp gallery-dl`
+- **ดาวน์โหลดอัตโนมัติ:** เปิดได้ทีละรายการติดตาม ระวังพื้นที่ดิสก์
 
 ## ข้อควรรู้
 
 - **ยังไม่มีระบบ login** แอปจึงผูกไว้ที่ `127.0.0.1` เท่านั้น อย่าเปลี่ยน `ADDR` เป็น `0.0.0.0`
 - การ scrape ผิด ToS ของแพลตฟอร์ม ใช้ส่วนตัวเท่านั้น และเคารพลิขสิทธิ์เจ้าของผลงาน
-- ลิงก์รูปปกของ TikTok หมดอายุภายในไม่กี่ชั่วโมง รูปปกในคลังเก่าๆ อาจหายไป (ตัวไฟล์ที่บันทึกไว้ไม่หาย)
+- ยิ่ง sync ถี่ ยิ่งเสี่ยงโดน captcha หรือบล็อก ค่าเริ่มต้นคือทุก 6 ชม. ขั้นต่ำ 15 นาที
 
 ## โครงสร้าง
 
 ```
-cmd/4pmsave/          main: HTTP server + download workers
+cmd/4pmsave/          main: HTTP server, scheduler, download workers, import-sqlite
 internal/config/      อ่าน .env และ environment
-internal/db/          SQLite schema และ queries (มี user_id ไว้รองรับ login ในอนาคต)
-internal/sources/     adapter ค้นหา: TikTok ผ่าน Chrome (chromedp) หรือ Apify, Facebook ผ่าน Apify
-internal/downloader/  job queue ที่เรียก yt-dlp / gallery-dl
+internal/db/          PostgreSQL: migrations (embed), items, watches, sync runs, saves
+internal/db/dbtest/   ให้แต่ละ test มี schema ของตัวเอง
+internal/watch/       Syncer: scheduler + sync ทีละรายการ + เก็บรูปปก + auto download
+internal/sources/     adapter: TikTok ผ่าน Chrome (chromedp) หรือ Apify, Facebook ผ่าน Apify
+internal/downloader/  job queue ที่เรียก yt-dlp / gallery-dl / โหลดรูปตรง
+internal/legacy/      นำเข้าข้อมูลจาก SQLite ของ v0.0.2
 internal/server/      JSON API และหน้าเว็บ (HTML/JS ที่ embed ไว้ใน binary)
 ```
 
@@ -47,23 +64,28 @@ internal/server/      JSON API และหน้าเว็บ (HTML/JS ที
 
 | Method | Path | หน้าที่ |
 |---|---|---|
-| GET | `/api/search?q=%23cat&platform=tiktok&sort=newest&refresh=1` | ค้นหา (มี cache), platform = tiktok หรือ facebook |
-| GET | `/api/library?hashtag=cat&status=saved&sort=oldest` | คลัง: แสดงเฉพาะที่ดาวน์โหลดเสร็จแล้ว (`status=all` ดูทุกอย่างที่เคยค้นเจอผ่าน API) |
+| GET | `/api/items?q=%23cat&platform=tiktok&watch=1&status=saved&new=1&sort=oldest` | ค้นจากฐานข้อมูล (บอกด้วยว่าคำนี้ติดตามอยู่หรือไม่) |
+| GET | `/api/items/{id}/thumb` | รูปปก (ไฟล์ในเครื่อง หรือ redirect ไปลิงก์เดิม) |
 | POST | `/api/items/{id}/save` | สั่งบันทึกลงเครื่อง |
 | GET | `/api/saves/{id}` | สถานะการบันทึก |
-| GET | `/api/saves/{id}/files` | รายชื่อไฟล์ที่ดาวน์โหลดแล้ว (โพสต์รูปอาจมีหลายไฟล์) |
-| GET | `/api/saves/{id}/files/{n}` | เปิดไฟล์จากเครื่อง (เฉพาะไฟล์ใน DOWNLOAD_DIR) |
+| GET | `/api/saves/{id}/files`, `/files/{n}` | ไฟล์ที่ดาวน์โหลดแล้ว (เฉพาะใน DOWNLOAD_DIR) |
+| GET / POST | `/api/watches` | รายการติดตาม / เพิ่ม (`{"platform","query","interval_minutes","max_items","auto_download","sync_now"}`) |
+| PATCH / DELETE | `/api/watches/{id}` | แก้ความถี่ จำนวน เปิดปิด / เลิกติดตาม (โพสต์ที่เก็บแล้วยังอยู่) |
+| POST | `/api/watches/{id}/sync` | sync ตอนนี้ |
+| GET | `/api/watches/{id}/runs` | ประวัติ sync 20 รอบล่าสุด |
 
 ## Roadmap
 
 1. ~~ค้นหา TikTok และบันทึกลงเครื่อง~~
 2. ~~Facebook (Apify)~~
-3. Google Drive (Google OAuth, scope `drive.file`)
-4. Threads / Instagram (API ทางการ), X (Apify)
-5. Login + ขึ้น cloud (Oracle Always Free)
+3. ~~TikTok ไม่ต้องพึ่ง Apify~~
+4. ~~ติดตาม + sync ตามเวลา + PostgreSQL~~
+5. Google Drive (Google OAuth, scope `drive.file`)
+6. Threads / Instagram (API ทางการ), X
+7. Login + ขึ้น cloud
 
 ## พัฒนา
 
 ```sh
-go test ./...
+make test   # เปิด Postgres ผ่าน docker แล้วรัน go test ./... (ไม่มี TEST_DATABASE_URL จะข้าม test ที่ใช้ DB)
 ```
