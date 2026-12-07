@@ -15,8 +15,10 @@ import (
 	"github.com/taoskydrunk/4pmsave/internal/config"
 	"github.com/taoskydrunk/4pmsave/internal/db"
 	"github.com/taoskydrunk/4pmsave/internal/downloader"
+	"github.com/taoskydrunk/4pmsave/internal/legacy"
 	"github.com/taoskydrunk/4pmsave/internal/server"
 	"github.com/taoskydrunk/4pmsave/internal/sources"
+	"github.com/taoskydrunk/4pmsave/internal/watch"
 )
 
 func main() {
@@ -30,38 +32,93 @@ func main() {
 	if !config.IsLoopback(cfg.Addr) {
 		log.Printf("WARNING: ADDR=%s is reachable from other devices and there is no login yet", cfg.Addr)
 	}
-	if cfg.ApifyToken == "" {
-		log.Printf("WARNING: APIFY_TOKEN is empty; search will fail until you add it to .env")
+	if !cfg.ApifyEnabled {
+		log.Printf("Apify: off (APIFY_ENABLED=false); no Facebook sync and no TikTok fallback")
+	} else if cfg.ApifyToken == "" && (cfg.FacebookEnabled || cfg.TikTokSource == "apify") {
+		log.Printf("WARNING: APIFY_TOKEN is empty; Facebook search (and TikTok when TIKTOK_SOURCE=apify) will fail")
 	}
 	for _, dir := range []string{cfg.DataDir, cfg.DownloadDir} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			log.Fatal(err)
 		}
 	}
-	store, err := db.Open(filepath.Join(cfg.DataDir, "4pmsave.db"))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	store, err := db.Open(ctx, cfg.DatabaseURL)
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer store.Close()
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	// one-off: 4pmsave import-sqlite [path]  (data from v0.0.2 and earlier)
+	if len(os.Args) > 1 && os.Args[1] == "import-sqlite" {
+		path := filepath.Join(cfg.DataDir, "4pmsave.db")
+		if len(os.Args) > 2 {
+			path = os.Args[2]
+		}
+		st, err := legacy.ImportSQLite(ctx, path, store)
+		if err != nil {
+			log.Fatalf("import %s: %v", path, err)
+		}
+		log.Printf("imported %d items and %d saves from %s", st.Items, st.Saves, path)
+		return
+	}
 
 	dl := downloader.New(store, cfg.DownloadDir, cfg.YtDlpPath, cfg.GalleryDlPath)
 	if err := dl.Start(ctx, cfg.Workers); err != nil {
 		log.Fatal(err)
 	}
-	tiktok := sources.NewTikTokApify(cfg.ApifyToken, cfg.TikTokActor)
-	tiktok.BaseURL = cfg.ApifyBaseURL
-	facebook := sources.NewFacebookApify(cfg.ApifyToken, cfg.FacebookActor, cfg.FacebookInput)
-	facebook.BaseURL = cfg.ApifyBaseURL
+	tiktokApify := sources.NewTikTokApify(cfg.ApifyToken, cfg.TikTokActor)
+	tiktokApify.BaseURL = cfg.ApifyBaseURL
+	var tiktok sources.Source = tiktokApify
+	useFallback := cfg.ApifyEnabled && cfg.TikTokFallback && cfg.ApifyToken != ""
+	if cfg.TikTokSource == "browser" {
+		browser := sources.NewTikTokBrowser(cfg.ChromePath, filepath.Join(cfg.DataDir, "chrome-profile"), cfg.BrowserHeadless)
+		tiktok = browser
+		if useFallback {
+			tiktok = sources.Fallback{Primary: browser, Secondary: tiktokApify}
+		}
+	}
+	// a switched-off platform keeps its watches and posts; it just never syncs
+	srcs := map[string]sources.Source{}
+	syncPlatforms := []string{}
+	if cfg.TikTokEnabled {
+		srcs["tiktok"] = tiktok
+		syncPlatforms = append(syncPlatforms, "tiktok")
+		log.Printf("TikTok sync: on, %s (Apify fallback: %v)", cfg.TikTokSource, cfg.TikTokSource == "browser" && useFallback)
+	} else {
+		log.Printf("TikTok sync: off (TIKTOK_ENABLED=false)")
+	}
+	switch {
+	case !cfg.FacebookEnabled:
+		log.Printf("Facebook sync: off (FACEBOOK_ENABLED=false)")
+	case !cfg.ApifyEnabled:
+		log.Printf("Facebook sync: off (it needs Apify, and APIFY_ENABLED=false)")
+	default:
+		facebook := sources.NewFacebookApify(cfg.ApifyToken, cfg.FacebookActor, cfg.FacebookInput)
+		facebook.BaseURL = cfg.ApifyBaseURL
+		srcs["facebook"] = facebook
+		syncPlatforms = append(syncPlatforms, "facebook")
+		log.Printf("Facebook sync: on, Apify")
+	}
+	if len(syncPlatforms) == 0 {
+		log.Printf("WARNING: no platform syncs; set TIKTOK_ENABLED=true and/or FACEBOOK_ENABLED=true in .env")
+	}
+	thumbDir := filepath.Join(cfg.DataDir, "thumbs")
+	syncer := watch.New(store, srcs, dl, thumbDir)
+	if err := syncer.Start(ctx, cfg.Scheduler); err != nil {
+		log.Fatal(err)
+	}
+	log.Printf("scheduler: %v", cfg.Scheduler)
 	srv := &server.Server{
-		DB:          store,
-		Sources:     map[string]sources.Source{tiktok.Platform(): tiktok, facebook.Platform(): facebook},
-		Downloads:   dl,
-		CacheTTL:    cfg.SearchCacheTTL,
-		SearchLimit: cfg.SearchLimit,
-		DownloadDir: cfg.DownloadDir,
+		DB:            store,
+		Platforms:     []string{"tiktok", "facebook"},
+		SyncPlatforms: syncPlatforms,
+		Syncer:        syncer,
+		Downloads:     dl,
+		DownloadDir:   cfg.DownloadDir,
+		ThumbDir:      thumbDir,
 	}
 	httpSrv := &http.Server{Addr: cfg.Addr, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {

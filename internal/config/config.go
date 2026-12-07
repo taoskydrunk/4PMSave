@@ -9,23 +9,29 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 )
 
 type Config struct {
-	Addr           string
-	DataDir        string
-	DownloadDir    string
-	ApifyToken     string
-	TikTokActor    string
-	ApifyBaseURL   string
-	FacebookActor  string
-	FacebookInput  string
-	SearchCacheTTL time.Duration
-	SearchLimit    int
-	Workers        int
-	YtDlpPath      string
-	GalleryDlPath  string
+	Addr            string
+	DataDir         string
+	DownloadDir     string
+	ApifyEnabled    bool // master switch for every Apify call
+	TikTokEnabled   bool // sync TikTok at all
+	FacebookEnabled bool // sync Facebook at all
+	ApifyToken      string
+	TikTokActor     string
+	ApifyBaseURL    string
+	FacebookActor   string
+	TikTokSource    string // browser or apify
+	TikTokFallback  bool   // use Apify when the browser finds nothing
+	ChromePath      string
+	BrowserHeadless bool
+	FacebookInput   string
+	DatabaseURL     string
+	Scheduler       bool // sync due watches automatically
+	Workers         int
+	YtDlpPath       string
+	GalleryDlPath   string
 }
 
 // LoadDotEnv sets variables from path that are not already set in the environment.
@@ -64,6 +70,7 @@ func Load() (Config, error) {
 	}
 	c := Config{
 		Addr:          env("ADDR", "127.0.0.1:8080"),
+		DatabaseURL:   env("DATABASE_URL", "postgres://fourpm:fourpm@127.0.0.1:5432/fourpm?sslmode=disable"),
 		DataDir:       env("DATA_DIR", filepath.Join(home, ".4pmsave")),
 		DownloadDir:   env("DOWNLOAD_DIR", filepath.Join(home, "Downloads", "4PMSave")),
 		ApifyToken:    os.Getenv("APIFY_TOKEN"),
@@ -71,14 +78,34 @@ func Load() (Config, error) {
 		ApifyBaseURL:  env("APIFY_BASE_URL", "https://api.apify.com/v2"),
 		FacebookActor: env("APIFY_FACEBOOK_ACTOR", "scraper_one~facebook-posts-search"),
 		FacebookInput: os.Getenv("APIFY_FACEBOOK_INPUT"),
+		TikTokSource:  env("TIKTOK_SOURCE", "browser"),
+		ChromePath:    os.Getenv("CHROME_PATH"),
 		YtDlpPath:     env("YTDLP_PATH", "yt-dlp"),
 		GalleryDlPath: env("GALLERYDL_PATH", "gallery-dl"),
 	}
-	if c.SearchCacheTTL, err = time.ParseDuration(env("SEARCH_CACHE_TTL", "6h")); err != nil {
-		return c, fmt.Errorf("SEARCH_CACHE_TTL: %w", err)
+	if c.TikTokSource != "browser" && c.TikTokSource != "apify" {
+		return c, fmt.Errorf("TIKTOK_SOURCE must be browser or apify")
 	}
-	if c.SearchLimit, err = strconv.Atoi(env("SEARCH_LIMIT", "30")); err != nil {
-		return c, fmt.Errorf("SEARCH_LIMIT: %w", err)
+	if c.TikTokEnabled, err = strconv.ParseBool(env("TIKTOK_ENABLED", "false")); err != nil {
+		return c, fmt.Errorf("TIKTOK_ENABLED: %w", err)
+	}
+	if c.FacebookEnabled, err = strconv.ParseBool(env("FACEBOOK_ENABLED", "false")); err != nil {
+		return c, fmt.Errorf("FACEBOOK_ENABLED: %w", err)
+	}
+	if c.ApifyEnabled, err = strconv.ParseBool(env("APIFY_ENABLED", "true")); err != nil {
+		return c, fmt.Errorf("APIFY_ENABLED: %w", err)
+	}
+	if !c.ApifyEnabled && c.TikTokSource == "apify" {
+		return c, fmt.Errorf("TIKTOK_SOURCE=apify needs APIFY_ENABLED=true")
+	}
+	if c.TikTokFallback, err = strconv.ParseBool(env("TIKTOK_FALLBACK_APIFY", "true")); err != nil {
+		return c, fmt.Errorf("TIKTOK_FALLBACK_APIFY: %w", err)
+	}
+	if c.BrowserHeadless, err = strconv.ParseBool(env("TIKTOK_BROWSER_HEADLESS", "true")); err != nil {
+		return c, fmt.Errorf("TIKTOK_BROWSER_HEADLESS: %w", err)
+	}
+	if c.Scheduler, err = strconv.ParseBool(env("SCHEDULER", "true")); err != nil {
+		return c, fmt.Errorf("SCHEDULER: %w", err)
 	}
 	if c.Workers, err = strconv.Atoi(env("WORKERS", "2")); err != nil || c.Workers < 1 {
 		return c, fmt.Errorf("WORKERS must be a positive integer")

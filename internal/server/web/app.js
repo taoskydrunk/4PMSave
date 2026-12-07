@@ -2,19 +2,44 @@
 
 const $ = (s) => document.querySelector(s);
 const STATUS = { queued: "รอคิว", downloading: "กำลังโหลด…", done: "บันทึกแล้ว", failed: "ล้มเหลว" };
-const polling = new Map(); // save id -> card
+const WSTATUS = { never: "ยังไม่เคย sync", running: "กำลัง sync…", ok: "สำเร็จ", failed: "ล้มเหลว" };
+const savePolls = new Map(); // save id -> card
+let watchTimer = null;
+let syncPlatforms = []; // platforms whose scraper is switched on
 
 async function api(path, opts) {
   const res = await fetch(path, opts);
+  if (res.status === 204) return {};
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
   return body;
 }
+const post = (path, data, method = "POST") =>
+  api(path, { method, headers: { "Content-Type": "application/json" }, body: data ? JSON.stringify(data) : undefined });
 
 function fmtDate(iso) {
   if (!iso || iso.startsWith("0001")) return "";
   return new Date(iso).toLocaleString("th-TH", { dateStyle: "medium", timeStyle: "short" });
 }
+function ago(iso) {
+  if (!iso) return "";
+  const m = Math.round((Date.now() - new Date(iso)) / 60000);
+  if (m < 1) return "เมื่อสักครู่";
+  if (m < 60) return `${m} นาทีที่แล้ว`;
+  if (m < 1440) return `${Math.round(m / 60)} ชม.ที่แล้ว`;
+  return fmtDate(iso);
+}
+function until(iso) {
+  const m = Math.round((new Date(iso) - Date.now()) / 60000);
+  if (m <= 0) return "ถึงคิวแล้ว";
+  if (m < 60) return `อีก ${m} นาที`;
+  return `อีก ${Math.round(m / 60)} ชม.`;
+}
+function every(min) {
+  return min % 1440 === 0 ? (min === 1440 ? "วันละครั้ง" : `ทุก ${min / 1440} วัน`) : min % 60 === 0 ? `ทุก ${min / 60} ชม.` : `ทุก ${min} นาที`;
+}
+
+/* ---------- cards ---------- */
 
 function setBadge(card, save) {
   const badge = card.querySelector(".badge");
@@ -28,21 +53,23 @@ function setBadge(card, save) {
   btn.disabled = st === "queued" || st === "downloading";
   btn.textContent = st === "failed" ? "ลองใหม่" : "บันทึกลงเครื่อง";
   err.textContent = save && save.error ? save.error : "";
-  if (st === "queued" || st === "downloading") polling.set(save.id, card);
+  if (st === "queued" || st === "downloading") savePolls.set(save.id, card);
 }
 
 function renderCard(item, local) {
   const card = $("#card-tpl").content.firstElementChild.cloneNode(true);
   const a = card.querySelector(".thumb");
   const img = card.querySelector("img");
-  img.onerror = () => img.remove(); // TikTok cover links expire after a while
+  img.onerror = () => img.remove();
+  card.querySelector(".type").textContent = `${item.platform} · ${item.media_type === "image" ? "รูป" : "วิดีโอ"}`;
+  card.querySelector(".new").hidden = !item.is_new;
   if (local && item.save && item.save.status === "done") {
-    // library: preview and open the downloaded file instead of the original post
+    // library: preview and open the downloaded file, not the original post
     const src = `/api/saves/${item.save.id}/files/0`;
     if (item.media_type === "video") {
       const v = document.createElement("video");
       v.muted = true; v.preload = "metadata"; v.src = src + "#t=0.1";
-      v.onerror = () => { if (item.thumb_url) { v.replaceWith(img); img.src = item.thumb_url; } };
+      v.onerror = () => { v.replaceWith(img); img.src = `/api/items/${item.id}/thumb`; };
       img.replaceWith(v);
     } else {
       img.src = src;
@@ -52,9 +79,8 @@ function renderCard(item, local) {
     a.onclick = (e) => { e.preventDefault(); openViewer(item); };
   } else {
     a.href = item.url;
-    if (item.thumb_url) img.src = item.thumb_url; else img.remove();
+    if (item.has_thumb || item.thumb_url) img.src = `/api/items/${item.id}/thumb`; else img.remove();
   }
-  card.querySelector(".type").textContent = `${item.platform} · ${item.media_type === "image" ? "รูป" : "วิดีโอ"}`;
   card.querySelector(".author").textContent = item.author ? "@" + item.author : "";
   const t = card.querySelector("time");
   t.textContent = fmtDate(item.posted_at);
@@ -65,7 +91,7 @@ function renderCard(item, local) {
     const b = document.createElement("button");
     b.className = "tag";
     b.textContent = "#" + h;
-    b.onclick = () => { $("#hashtag").value = "#" + h; show("library"); loadLibrary(); };
+    b.onclick = () => { $("#q").value = "#" + h; show("search"); doSearch(); };
     tags.append(b);
   }
   card.querySelector(".save").onclick = async () => {
@@ -78,6 +104,310 @@ function renderCard(item, local) {
 
 function render(grid, items, local = false) {
   grid.replaceChildren(...items.map((it) => renderCard(it, local)));
+}
+
+/* ---------- search (from the database) ---------- */
+
+async function doSearch(ev) {
+  ev && ev.preventDefault();
+  const msg = $("#search-msg");
+  const q = $("#q").value.trim();
+  const platform = $("#platform").value;
+  const params = new URLSearchParams({ q, platform, sort: $("#search-sort").value });
+  if ($("#only-new").checked) params.set("new", "1");
+  try {
+    const res = await api("/api/items?" + params);
+    render($("#search-grid"), res.items);
+    msg.className = "msg";
+    msg.textContent = `${res.items.length} รายการ`;
+    renderBanner(q, platform, res.watch, res.watches);
+  } catch (e) {
+    msg.className = "msg error";
+    msg.textContent = e.message;
+  }
+}
+
+// search on all platforms: follow on every platform at once, or sync them all
+function renderAllBanner(b, text, q, watches) {
+  const missing = syncPlatforms.filter((p) => !watches.some((w) => w.platform === p));
+  const running = watches.some(busy);
+  const parts = watches.map((w) => `${w.platform} ${w.last_run_at ? ago(w.last_run_at) : "ยังไม่เคย sync"}`);
+  text.textContent = running ? `กำลัง sync “${q}”… (อาจใช้ 1–3 นาที)`
+    : watches.length ? `ติดตามอยู่ · ${parts.join(" · ")}` : `ยังไม่ได้ติดตาม “${q}” จึงเห็นเฉพาะโพสต์ที่เคย sync มาจากคำอื่น`;
+  if (running) { b._poll = setTimeout(doSearch, 3000); return; }
+  if (missing.length) {
+    const btn = document.createElement("button");
+    btn.textContent = watches.length ? `ติดตามเพิ่มบน ${missing.join(", ")}` : "ติดตามทุกแพลตฟอร์ม + sync ตอนนี้";
+    btn.onclick = async () => {
+      btn.disabled = true;
+      try { await post("/api/watches", { platforms: missing, query: q, sync_now: true }); doSearch(); }
+      catch (e) { text.textContent = e.message; btn.disabled = false; }
+    };
+    b.append(btn);
+  }
+  const syncable = watches.filter(canSync);
+  if (syncable.length) {
+    const btn = document.createElement("button");
+    btn.textContent = "Sync ตอนนี้";
+    btn.onclick = async () => { btn.disabled = true; await Promise.all(syncable.map((w) => post(`/api/watches/${w.id}/sync`))); doSearch(); };
+    b.append(btn);
+  }
+}
+
+function renderBanner(q, platform, watch, watches) {
+  const b = $("#watch-banner");
+  clearTimeout(b._poll);
+  if (!q) { b.hidden = true; return; }
+  b.hidden = false;
+  b.replaceChildren();
+  const text = document.createElement("span");
+  b.append(text);
+  if (!platform) {
+    renderAllBanner(b, text, q, watches || []);
+    return;
+  }
+  if (!syncPlatforms.includes(platform)) {
+    text.textContent = `sync ${platform} ปิดอยู่ แสดงเฉพาะโพสต์ที่เคย sync ไว้`;
+    return;
+  }
+  if (!watch) {
+    text.textContent = `ยังไม่ได้ติดตาม “${q}” บน ${platform} จึงเห็นเฉพาะโพสต์ที่เคย sync มาจากคำอื่น`;
+    const btn = document.createElement("button");
+    btn.textContent = "ติดตาม + sync ตอนนี้";
+    btn.onclick = async () => {
+      btn.disabled = true;
+      try {
+        await post("/api/watches", { platform, query: q, sync_now: true });
+        doSearch();
+      } catch (e) { text.textContent = e.message; btn.disabled = false; }
+    };
+    b.append(btn);
+    return;
+  }
+  const busy = watch.queued || watch.last_status === "running";
+  text.textContent = busy
+    ? `กำลัง sync “${watch.query}”… (อาจใช้ 1–3 นาที)`
+    : `ติดตามอยู่ · sync ล่าสุด ${watch.last_run_at ? ago(watch.last_run_at) : "ยังไม่เคย"}` +
+      (watch.last_status === "failed" ? ` · ล้มเหลว: ${watch.last_error}` : "");
+  if (!busy) {
+    const btn = document.createElement("button");
+    btn.textContent = "Sync ตอนนี้";
+    btn.onclick = async () => { btn.disabled = true; await post(`/api/watches/${watch.id}/sync`); doSearch(); };
+    b.append(btn);
+  } else {
+    b._poll = setTimeout(doSearch, 3000); // refresh results when the sync ends
+  }
+}
+
+/* ---------- watches ---------- */
+
+async function loadWatches() {
+  const msg = $("#watch-msg");
+  let res;
+  try { res = await api("/api/watches"); } catch (e) { msg.className = "msg error"; msg.textContent = e.message; return; }
+  const tbody = $("#watch-table tbody");
+  tbody.replaceChildren(...groupWatches(res.watches).map(watchRow));
+  msg.className = "msg";
+  msg.textContent = res.watches.length ? "" : "ยังไม่มีรายการติดตาม เพิ่ม #hashtag หรือคำค้นด้านบน";
+  clearTimeout(watchTimer);
+  if (res.watches.some((w) => w.queued || w.last_status === "running")) watchTimer = setTimeout(loadWatches, 3000);
+}
+
+function cell(...nodes) {
+  const td = document.createElement("td");
+  td.append(...nodes);
+  return td;
+}
+function span(text, cls) {
+  const s = document.createElement("div");
+  s.textContent = text;
+  if (cls) s.className = cls;
+  return s;
+}
+function button(text, onclick, cls) {
+  const b = document.createElement("button");
+  b.textContent = text;
+  b.onclick = onclick;
+  if (cls) b.className = cls;
+  return b;
+}
+function toggle(checked, onchange) {
+  const i = document.createElement("input");
+  i.type = "checkbox";
+  i.checked = checked;
+  i.onchange = () => onchange(i.checked);
+  return i;
+}
+
+// one row per query: the watches of the same query on each platform together
+function groupWatches(watches) {
+  const groups = new Map();
+  for (const w of watches) {
+    const k = w.query.toLowerCase();
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(w);
+  }
+  return [...groups.values()];
+}
+
+const busy = (w) => w.queued || w.last_status === "running";
+const canSync = (w) => syncPlatforms.includes(w.platform);
+
+function platformStatus(w) {
+  const st = w.queued && w.last_status !== "running" ? "queued" : w.last_status;
+  const box = document.createElement("div");
+  box.className = "pstat" + (w.enabled ? "" : " off");
+  const head = span(`${w.platform} · ${st === "queued" ? "รอคิว sync" : WSTATUS[st] || st}`, "st-" + st);
+  box.append(head);
+  if (w.last_run_at) box.append(span(ago(w.last_run_at), "sub"));
+  if (w.last_status === "failed" && w.last_error) box.append(span(w.last_error, "bad"));
+  if (!canSync(w)) box.append(span("ปิด sync อยู่ (ตั้งใน .env)", "bad"));
+  return box;
+}
+
+function same(ws, key) {
+  return ws.every((w) => w[key] === ws[0][key]);
+}
+
+function watchRow(ws) {
+  const tr = document.createElement("tr");
+  const query = ws[0].query;
+  const patchAll = async (data) => {
+    await Promise.all(ws.map((w) => post(`/api/watches/${w.id}`, data, "PATCH")));
+    loadWatches();
+  };
+
+  const interval = document.createElement("select");
+  for (const [v, t] of [[60, "1 ชม."], [180, "3 ชม."], [360, "6 ชม."], [720, "12 ชม."], [1440, "วันละครั้ง"]]) interval.append(new Option(t, v));
+  for (const w of ws) if (![...interval.options].some((o) => +o.value === w.interval_minutes)) interval.append(new Option(every(w.interval_minutes), w.interval_minutes));
+  if (same(ws, "interval_minutes")) interval.value = ws[0].interval_minutes;
+  else { interval.prepend(new Option("ต่างกัน", "")); interval.value = ""; }
+  interval.onchange = () => interval.value && patchAll({ interval_minutes: +interval.value });
+
+  const statuses = cell(...ws.map(platformStatus));
+  // platforms not followed yet for this query: one click adds them with the same settings
+  const missing = syncPlatforms.filter((p) => !ws.some((w) => w.platform === p));
+  for (const p of missing) {
+    statuses.append(button(`+ ${p}`, async (e) => {
+      e.target.disabled = true;
+      await post("/api/watches", { platforms: [p], query, interval_minutes: ws[0].interval_minutes, max_items: ws[0].max_items, auto_download: ws[0].auto_download, sync_now: true });
+      loadWatches();
+    }, "small"));
+  }
+
+  const next = ws.filter((w) => w.enabled).map((w) => w.next_run_at).sort()[0];
+  const view = button(query, () => { $("#platform").value = ""; $("#q").value = query; show("search"); doSearch(); }, "link");
+  const items = ws.reduce((n, w) => n + w.item_count, 0);
+  const fresh = ws.reduce((n, w) => n + w.new_count, 0);
+  const mixed = (key) => (same(ws, key) ? "" : " (บางแพลตฟอร์ม)");
+  const syncable = ws.filter(canSync);
+
+  const syncBtn = button("Sync", async (e) => {
+    e.target.disabled = true;
+    await Promise.all(syncable.filter((w) => !busy(w)).map((w) => post(`/api/watches/${w.id}/sync`)));
+    loadWatches();
+  });
+  syncBtn.disabled = !syncable.some((w) => !busy(w));
+  tr.append(
+    cell(view, span(`ครั้งละ ${ws[0].max_items} โพสต์${mixed("max_items")}`, "sub")),
+    statuses,
+    cell(interval),
+    cell(span(`${items}`), fresh ? span(`ใหม่ ${fresh}`, "sub") : ""),
+    cell(span(next ? until(next) : "ปิดอยู่", "sub")),
+    cell(toggle(ws.some((w) => w.auto_download), (v) => patchAll({ auto_download: v })), span(mixed("auto_download"), "sub")),
+    cell(toggle(ws.some((w) => w.enabled), (v) => patchAll({ enabled: v })), span(mixed("enabled"), "sub")),
+    cell(
+      syncBtn,
+      button("ประวัติ", () => showRuns(ws)),
+      button("ลบ", async () => {
+        if (!confirm(`เลิกติดตาม ${query} ทุกแพลตฟอร์ม? (โพสต์ที่เก็บไว้ยังอยู่)`)) return;
+        await Promise.all(ws.map((w) => api(`/api/watches/${w.id}`, { method: "DELETE" })));
+        loadWatches();
+      }),
+    ),
+  );
+  return tr;
+}
+
+async function showRuns(ws) {
+  const all = await Promise.all(ws.map(async (w) => (await api(`/api/watches/${w.id}/runs`)).runs.map((r) => ({ ...r, platform: w.platform }))));
+  const runs = all.flat().sort((a, b) => b.started_at.localeCompare(a.started_at)).slice(0, 30);
+  $("#runs-title").textContent = `ประวัติ sync: ${ws[0].query}`;
+  $("#runs-body").replaceChildren(...runs.map((r) => {
+    const tr = document.createElement("tr");
+    tr.append(cell(fmtDate(r.started_at)), cell(r.platform), cell(span(WSTATUS[r.status] || r.status, "st-" + r.status)), cell(String(r.found)), cell(String(r.new_count)), cell(span(r.error || "", "bad")));
+    return tr;
+  }));
+  $("#runs-dialog").showModal();
+}
+
+function chosenPlatforms() {
+  return [...document.querySelectorAll("#w-platforms input[data-platform]:checked")].map((i) => i.dataset.platform);
+}
+
+function renderPlatformChecks() {
+  const box = $("#w-platforms");
+  $("#watch-form button[type=submit]").disabled = !syncPlatforms.length;
+  if (!syncPlatforms.length) {
+    box.replaceChildren(span("ยังไม่ได้เปิด sync แพลตฟอร์มไหน: ตั้ง TIKTOK_ENABLED=true ใน .env แล้วรีสตาร์ท", "bad"));
+    return;
+  }
+  const all = document.createElement("label");
+  all.className = "check";
+  const allBox = document.createElement("input");
+  allBox.type = "checkbox";
+  allBox.checked = true;
+  all.append(allBox, "ทั้งหมด");
+  box.replaceChildren(all);
+  const boxes = syncPlatforms.map((p) => {
+    const l = document.createElement("label");
+    l.className = "check";
+    const i = document.createElement("input");
+    i.type = "checkbox";
+    i.checked = true;
+    i.dataset.platform = p;
+    l.append(i, p);
+    box.append(l);
+    return i;
+  });
+  allBox.onchange = () => boxes.forEach((b) => (b.checked = allBox.checked));
+  boxes.forEach((b) => (b.onchange = () => (allBox.checked = boxes.every((x) => x.checked))));
+}
+
+async function addWatch(ev) {
+  ev.preventDefault();
+  const msg = $("#watch-msg");
+  const platforms = chosenPlatforms();
+  if (!platforms.length) { msg.className = "msg error"; msg.textContent = "เลือกอย่างน้อย 1 แพลตฟอร์ม"; return; }
+  try {
+    await post("/api/watches", {
+      platforms, query: $("#w-query").value,
+      interval_minutes: +$("#w-interval").value, max_items: +$("#w-max").value,
+      auto_download: $("#w-auto").checked, sync_now: true,
+    });
+    $("#w-query").value = "";
+    loadWatches();
+  } catch (e) {
+    msg.className = "msg error";
+    msg.textContent = e.message;
+  }
+}
+
+/* ---------- library ---------- */
+
+async function loadLibrary(ev) {
+  ev && ev.preventDefault();
+  const msg = $("#library-msg");
+  const params = new URLSearchParams({ status: "saved", platform: $("#library-platform").value, q: $("#hashtag").value, sort: $("#library-sort").value });
+  try {
+    const res = await api("/api/items?" + params);
+    render($("#library-grid"), res.items, true);
+    msg.className = "msg";
+    msg.textContent = `ดาวน์โหลดแล้ว ${res.items.length} รายการ`;
+  } catch (e) {
+    msg.className = "msg error";
+    msg.textContent = e.message;
+  }
 }
 
 async function openViewer(item) {
@@ -95,27 +425,25 @@ async function openViewer(item) {
     return;
   }
   let i = 0;
-  const show = () => {
+  const showFile = () => {
     const f = files[i];
     let el;
     if (f.kind === "video") {
       el = document.createElement("video");
-      el.controls = true; el.autoplay = true; el.playsInline = true;
+      el.controls = true; el.autoplay = true; el.playsInline = true; el.src = f.url;
     } else if (f.kind === "image") {
-      el = document.createElement("img");
+      el = document.createElement("img"); el.src = f.url;
     } else {
       el = document.createElement("a");
-      el.textContent = "เปิดไฟล์ " + f.name; el.target = "_blank";
-      el.href = f.url;
+      el.textContent = "เปิดไฟล์ " + f.name; el.target = "_blank"; el.href = f.url;
     }
-    if (el.tagName !== "A") el.src = f.url;
     stage.replaceChildren(el);
     info.textContent = (files.length > 1 ? `${i + 1}/${files.length} · ` : "") + f.name;
   };
   $("#viewer-prev").hidden = $("#viewer-next").hidden = files.length < 2;
-  $("#viewer-prev").onclick = () => { i = (i - 1 + files.length) % files.length; show(); };
-  $("#viewer-next").onclick = () => { i = (i + 1) % files.length; show(); };
-  show();
+  $("#viewer-prev").onclick = () => { i = (i - 1 + files.length) % files.length; showFile(); };
+  $("#viewer-next").onclick = () => { i = (i + 1) % files.length; showFile(); };
+  showFile();
 }
 
 function closeViewer() {
@@ -123,58 +451,26 @@ function closeViewer() {
   $("#viewer-stage").replaceChildren(); // stops playback
 }
 
-async function doSearch(ev) {
-  ev && ev.preventDefault();
-  const msg = $("#search-msg");
-  const params = new URLSearchParams({ q: $("#q").value, platform: $("#platform").value, sort: $("#search-sort").value });
-  if ($("#refresh").checked) params.set("refresh", "1");
-  msg.className = "msg";
-  msg.textContent = "กำลังค้นหา… (ครั้งแรกอาจใช้เวลา 1–3 นาที)";
-  const btn = $("#search-form button[type=submit]");
-  btn.disabled = true;
-  try {
-    const res = await api("/api/search?" + params);
-    render($("#search-grid"), res.items);
-    msg.textContent = `พบ ${res.items.length} รายการ${res.cached ? " (จาก cache ไม่เสียเครดิต)" : ""}`;
-  } catch (e) {
-    msg.className = "msg error";
-    msg.textContent = e.message;
-  } finally {
-    btn.disabled = false;
-  }
-}
-
-async function loadLibrary(ev) {
-  ev && ev.preventDefault();
-  const msg = $("#library-msg");
-  const params = new URLSearchParams({ platform: $("#library-platform").value, hashtag: $("#hashtag").value.replace(/^#/, ""), sort: $("#library-sort").value });
-  try {
-    const res = await api("/api/library?" + params);
-    render($("#library-grid"), res.items, true);
-    msg.className = "msg";
-    msg.textContent = `ดาวน์โหลดแล้ว ${res.items.length} รายการ`;
-  } catch (e) {
-    msg.className = "msg error";
-    msg.textContent = e.message;
-  }
-}
+/* ---------- shell ---------- */
 
 function show(view) {
   document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.view === view));
-  $("#search-view").hidden = view !== "search";
-  $("#library-view").hidden = view !== "library";
+  for (const v of ["search", "watches", "library"]) $(`#${v}-view`).hidden = v !== view;
+  if (view === "watches") loadWatches(); else clearTimeout(watchTimer);
+  if (view === "library") loadLibrary();
 }
 
-async function poll() {
-  for (const [id, card] of [...polling]) {
-    polling.delete(id);
-    try { setBadge(card, await api(`/api/saves/${id}`)); } catch { /* retry next tick */ polling.set(id, card); }
+async function pollSaves() {
+  for (const [id, card] of [...savePolls]) {
+    savePolls.delete(id);
+    try { setBadge(card, await api(`/api/saves/${id}`)); } catch { savePolls.set(id, card); }
   }
 }
 
 async function init() {
-  document.querySelectorAll(".tab").forEach((t) => (t.onclick = () => { show(t.dataset.view); if (t.dataset.view === "library") loadLibrary(); }));
+  document.querySelectorAll(".tab").forEach((t) => (t.onclick = () => show(t.dataset.view)));
   $("#search-form").onsubmit = doSearch;
+  $("#watch-form").onsubmit = addWatch;
   $("#library-form").onsubmit = loadLibrary;
   $("#viewer-close").onclick = closeViewer;
   $("#viewer").onclick = (e) => { if (e.target.id === "viewer") closeViewer(); };
@@ -185,12 +481,14 @@ async function init() {
     if (e.key === "ArrowRight") $("#viewer-next").click();
   });
   const cfg = await api("/api/config");
-  for (const p of cfg.platforms.sort().reverse()) { // tiktok first
-    $("#platform").append(new Option(p, p));
-    $("#library-platform").append(new Option(p, p));
+  syncPlatforms = cfg.sync_platforms || cfg.platforms;
+  for (const p of cfg.platforms) {
+    for (const sel of ["#platform", "#library-platform"]) $(sel).append(new Option(p, p));
   }
+  renderPlatformChecks();
   $("#footer").textContent = `ไฟล์จะถูกบันทึกที่ ${cfg.download_dir}`;
-  setInterval(poll, 2000);
+  setInterval(pollSaves, 2000);
+  doSearch();
 }
 
 init();

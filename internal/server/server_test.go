@@ -13,57 +13,172 @@ import (
 	"time"
 
 	"github.com/taoskydrunk/4pmsave/internal/db"
-	"github.com/taoskydrunk/4pmsave/internal/downloader"
-	"github.com/taoskydrunk/4pmsave/internal/sources"
+	"github.com/taoskydrunk/4pmsave/internal/db/dbtest"
 )
 
-type fakeSource struct{ calls int }
+type fakeSyncer struct{ synced []int64 }
 
-func (f *fakeSource) Platform() string { return "tiktok" }
-func (f *fakeSource) Search(ctx context.Context, q string, limit int) ([]db.Item, error) {
-	f.calls++
-	return []db.Item{{Platform: "tiktok", ExternalID: "1", URL: "https://x/1", MediaType: "video", Hashtags: []string{"cat"}, PostedAt: time.Now()}}, nil
+func (f *fakeSyncer) SyncNow(id int64) bool { f.synced = append(f.synced, id); return true }
+func (f *fakeSyncer) Queued(id int64) bool  { return false }
+
+type nopEnqueuer struct{}
+
+func (nopEnqueuer) Enqueue(int64) {}
+
+func call(t *testing.T, h http.Handler, method, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, httptest.NewRequest(method, path, strings.NewReader(body)))
+	return rr
 }
 
-func TestSearchUsesCacheAndSaveQueues(t *testing.T) {
-	d, err := db.Open(filepath.Join(t.TempDir(), "t.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
-	src := &fakeSource{}
-	dl := downloader.New(d, t.TempDir(), "yt-dlp", "gallery-dl")
-	s := &Server{DB: d, Sources: map[string]sources.Source{"tiktok": src}, Downloads: dl, CacheTTL: time.Hour, SearchLimit: 10}
+func TestWatchesAPIAndSearchFromDB(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.New(t)
+	sy := &fakeSyncer{}
+	s := &Server{DB: d, Platforms: []string{"tiktok", "facebook"}, Syncer: sy, Downloads: nopEnqueuer{}}
 	h := s.Handler()
 
-	var res struct {
-		Items  []db.Item `json:"items"`
-		Cached bool      `json:"cached"`
+	rr := call(t, h, "POST", "/api/watches", `{"platform":"tiktok","query":"#cat","sync_now":true}`)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", rr.Code, rr.Body)
 	}
-	for i, wantCached := range []bool{false, true} {
-		rr := httptest.NewRecorder()
-		h.ServeHTTP(rr, httptest.NewRequest("GET", "/api/search?q=%23Cat", nil))
-		if rr.Code != 200 {
-			t.Fatalf("search %d: %d %s", i, rr.Code, rr.Body)
-		}
-		json.Unmarshal(rr.Body.Bytes(), &res)
-		if res.Cached != wantCached || len(res.Items) != 1 {
-			t.Fatalf("search %d: %+v", i, res)
+	var wt db.Watch
+	json.Unmarshal(rr.Body.Bytes(), &wt)
+	if wt.IntervalMinutes != 360 || wt.MaxItems != 30 || !wt.Enabled || len(sy.synced) != 1 {
+		t.Fatalf("defaults / sync now: %+v %v", wt, sy.synced)
+	}
+	if rr := call(t, h, "POST", "/api/watches", `{"platform":"tiktok","query":"#CAT"}`); rr.Code != http.StatusConflict {
+		t.Fatalf("duplicate: %d", rr.Code)
+	}
+	for _, bad := range []string{`{"platform":"x","query":"a"}`, `{"platform":"tiktok","query":" "}`, `{"platform":"tiktok","query":"a","interval_minutes":5}`} {
+		if rr := call(t, h, "POST", "/api/watches", bad); rr.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d", bad, rr.Code)
 		}
 	}
-	if src.calls != 1 {
-		t.Fatalf("source called %d times, want 1", src.calls)
+	id := strconv.FormatInt(wt.ID, 10)
+	if rr := call(t, h, "PATCH", "/api/watches/"+id, `{"enabled":false,"interval_minutes":120}`); rr.Code != 200 || !strings.Contains(rr.Body.String(), `"enabled":false`) {
+		t.Fatalf("patch: %d %s", rr.Code, rr.Body)
+	}
+	if rr := call(t, h, "POST", "/api/watches/"+id+"/sync", ""); rr.Code != http.StatusAccepted || len(sy.synced) != 2 {
+		t.Fatalf("sync: %d", rr.Code)
 	}
 
-	rr := httptest.NewRecorder()
-	h.ServeHTTP(rr, httptest.NewRequest("POST", "/api/items/1/save", nil))
-	if rr.Code != http.StatusAccepted {
+	// search reads only the database
+	d.UpsertItems(ctx, []db.Item{{Platform: "tiktok", ExternalID: "1", URL: "u", MediaType: "video", Hashtags: []string{"cat"}, PostedAt: time.Now()}})
+	rr = call(t, h, "GET", "/api/items?q=%23cat&platform=tiktok", "")
+	var res struct {
+		Items []db.Item `json:"items"`
+		Watch *db.Watch `json:"watch"`
+	}
+	json.Unmarshal(rr.Body.Bytes(), &res)
+	if len(res.Items) != 1 || res.Watch == nil || res.Watch.ID != wt.ID {
+		t.Fatalf("items: %s", rr.Body)
+	}
+	rr = call(t, h, "GET", "/api/items?q=%23dog&platform=tiktok", "")
+	res.Watch = nil
+	json.Unmarshal(rr.Body.Bytes(), &res)
+	if len(res.Items) != 0 || res.Watch != nil {
+		t.Fatalf("unknown query: %s", rr.Body)
+	}
+
+	if rr := call(t, h, "GET", "/api/watches", ""); !strings.Contains(rr.Body.String(), `"query":"#cat"`) {
+		t.Fatalf("list: %s", rr.Body)
+	}
+	if rr := call(t, h, "GET", "/api/watches/"+id+"/runs", ""); rr.Code != 200 {
+		t.Fatalf("runs: %d", rr.Code)
+	}
+	if rr := call(t, h, "POST", "/api/items/1/save", ""); rr.Code != http.StatusAccepted {
 		t.Fatalf("save: %d %s", rr.Code, rr.Body)
 	}
-	rr = httptest.NewRecorder()
-	h.ServeHTTP(rr, httptest.NewRequest("GET", "/", nil))
-	if rr.Code != 200 {
+	if rr := call(t, h, "POST", "/api/items/999/save", ""); rr.Code != http.StatusNotFound {
+		t.Fatalf("save unknown: %d", rr.Code)
+	}
+	if rr := call(t, h, "DELETE", "/api/watches/"+id, ""); rr.Code != http.StatusNoContent {
+		t.Fatalf("delete: %d", rr.Code)
+	}
+	if rr := call(t, h, "GET", "/", ""); rr.Code != 200 {
 		t.Fatalf("index: %d", rr.Code)
+	}
+}
+
+func TestWatchAllPlatforms(t *testing.T) {
+	d := dbtest.New(t)
+	sy := &fakeSyncer{}
+	s := &Server{DB: d, Platforms: []string{"tiktok", "facebook"}, Syncer: sy, Downloads: nopEnqueuer{}}
+	h := s.Handler()
+
+	// facebook already followed: only tiktok is added, facebook keeps its settings
+	if rr := call(t, h, "POST", "/api/watches", `{"platform":"facebook","query":"#cat","interval_minutes":720}`); rr.Code != http.StatusCreated {
+		t.Fatalf("single: %d %s", rr.Code, rr.Body)
+	}
+	rr := call(t, h, "POST", "/api/watches", `{"query":"#Cat","sync_now":true}`)
+	var res struct{ Watches []db.Watch }
+	json.Unmarshal(rr.Body.Bytes(), &res)
+	if rr.Code != http.StatusCreated || len(res.Watches) != 1 || res.Watches[0].Platform != "tiktok" || len(sy.synced) != 1 {
+		t.Fatalf("all: %d %s", rr.Code, rr.Body)
+	}
+	if rr := call(t, h, "POST", "/api/watches", `{"platforms":["tiktok","facebook"],"query":"#cat"}`); rr.Code != http.StatusConflict {
+		t.Fatalf("all followed already: %d", rr.Code)
+	}
+	if rr := call(t, h, "POST", "/api/watches", `{"platforms":["tiktok","x"],"query":"#dog"}`); rr.Code != http.StatusBadRequest {
+		t.Fatalf("unknown platform: %d", rr.Code)
+	}
+
+	// searching all platforms lists the watches of the query
+	rr = call(t, h, "GET", "/api/items?q=%23CAT", "")
+	res.Watches = nil
+	json.Unmarshal(rr.Body.Bytes(), &res)
+	if len(res.Watches) != 2 || res.Watches[0].Platform != "facebook" || res.Watches[0].IntervalMinutes != 720 {
+		t.Fatalf("items watches: %s", rr.Body)
+	}
+}
+
+func TestSyncPlatformSwitchedOff(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.New(t)
+	sy := &fakeSyncer{}
+	s := &Server{DB: d, Platforms: []string{"tiktok", "facebook"}, SyncPlatforms: []string{"tiktok"}, Syncer: sy, Downloads: nopEnqueuer{}}
+	h := s.Handler()
+	if rr := call(t, h, "GET", "/api/config", ""); !strings.Contains(rr.Body.String(), `"sync_platforms":["tiktok"]`) {
+		t.Fatalf("config: %s", rr.Body)
+	}
+	if rr := call(t, h, "POST", "/api/watches", `{"platform":"facebook","query":"cat"}`); rr.Code != http.StatusConflict {
+		t.Fatalf("create on off platform: %d", rr.Code)
+	}
+	// a watch made while Apify was on stays, but cannot sync
+	wt, _ := d.CreateWatch(ctx, db.Watch{Platform: "facebook", Query: "cat", IntervalMinutes: 60, MaxItems: 5, Enabled: true})
+	if rr := call(t, h, "POST", "/api/watches/"+strconv.FormatInt(wt.ID, 10)+"/sync", ""); rr.Code != http.StatusConflict || len(sy.synced) != 0 {
+		t.Fatalf("sync on off platform: %d %v", rr.Code, sy.synced)
+	}
+	// stored Facebook items are still searchable
+	if rr := call(t, h, "GET", "/api/items?platform=facebook", ""); rr.Code != 200 {
+		t.Fatalf("search: %d", rr.Code)
+	}
+}
+
+func TestThumb(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.New(t)
+	dir := t.TempDir()
+	s := &Server{DB: d, ThumbDir: dir}
+	h := s.Handler()
+	ids, _, _ := d.UpsertItems(ctx, []db.Item{
+		{Platform: "tiktok", ExternalID: "1", URL: "u", MediaType: "video", ThumbURL: "https://cdn/1.jpg"},
+		{Platform: "tiktok", ExternalID: "2", URL: "u", MediaType: "video"},
+	})
+	if rr := call(t, h, "GET", "/api/items/"+strconv.FormatInt(ids[0], 10)+"/thumb", ""); rr.Code != http.StatusFound || rr.Header().Get("Location") != "https://cdn/1.jpg" {
+		t.Fatalf("redirect to remote cover: %d", rr.Code)
+	}
+	local := filepath.Join(dir, "tiktok", "1.img")
+	os.MkdirAll(filepath.Dir(local), 0o755)
+	os.WriteFile(local, []byte("jpeg"), 0o644)
+	d.SetThumbPath(ctx, ids[0], local)
+	if rr := call(t, h, "GET", "/api/items/"+strconv.FormatInt(ids[0], 10)+"/thumb", ""); rr.Code != 200 || rr.Body.String() != "jpeg" {
+		t.Fatalf("local cover: %d", rr.Code)
+	}
+	if rr := call(t, h, "GET", "/api/items/"+strconv.FormatInt(ids[1], 10)+"/thumb", ""); rr.Code != http.StatusNotFound {
+		t.Fatalf("no cover: %d", rr.Code)
 	}
 }
 
@@ -87,13 +202,9 @@ func TestWithin(t *testing.T) {
 func TestServeSavedFile(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
-	d, err := db.Open(filepath.Join(t.TempDir(), "t.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
-	items, _ := d.StoreSearch(ctx, "tiktok", "#a", []db.Item{{Platform: "tiktok", ExternalID: "1", URL: "u", MediaType: "video"}})
-	sv, _, _ := d.QueueSave(ctx, items[0].ID)
+	d := dbtest.New(t)
+	ids, _, _ := d.UpsertItems(ctx, []db.Item{{Platform: "tiktok", ExternalID: "1", URL: "u", MediaType: "video"}})
+	sv, _, _ := d.QueueSave(ctx, ids[0])
 	s := &Server{DB: d, DownloadDir: dir}
 	h := s.Handler()
 

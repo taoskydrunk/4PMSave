@@ -12,20 +12,17 @@ import (
 	"time"
 
 	"github.com/taoskydrunk/4pmsave/internal/db"
+	"github.com/taoskydrunk/4pmsave/internal/db/dbtest"
 )
 
 func setup(t *testing.T) (*db.DB, int64) {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "t.db"))
+	d := dbtest.New(t)
+	ids, _, err := d.UpsertItems(context.Background(), []db.Item{{Platform: "tiktok", ExternalID: "1", URL: "https://x/1", MediaType: "video", Author: "a", PostedAt: time.Now()}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { d.Close() })
-	items, err := d.StoreSearch(context.Background(), "tiktok", "#cat", []db.Item{{Platform: "tiktok", ExternalID: "1", URL: "https://x/1", MediaType: "video", Author: "a", PostedAt: time.Now()}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return d, items[0].ID
+	return d, ids[0]
 }
 
 func TestProcessSuccessAndFailure(t *testing.T) {
@@ -47,7 +44,7 @@ func TestProcessSuccessAndFailure(t *testing.T) {
 	if s.Status != db.StatusFailed || s.Error == "" {
 		t.Fatalf("want failed with error, got %+v", s)
 	}
-	if lib, _ := d.Library(ctx, db.LibraryFilter{}); len(lib) != 0 {
+	if lib, _ := d.Items(ctx, db.ItemFilter{Status: "saved"}); len(lib) != 0 {
 		t.Fatalf("failed save must not appear in library, got %d", len(lib))
 	}
 
@@ -70,7 +67,7 @@ func TestProcessSuccessAndFailure(t *testing.T) {
 		t.Fatal("done save must not be re-queued")
 	}
 
-	lib, _ := d.Library(ctx, db.LibraryFilter{Hashtag: "", Status: "saved"})
+	lib, _ := d.Items(ctx, db.ItemFilter{Status: "saved"})
 	if len(lib) != 1 || lib[0].Save == nil || lib[0].Save.Status != db.StatusDone {
 		t.Fatalf("library saved filter: %+v", lib)
 	}
@@ -101,12 +98,8 @@ func TestDirectImages(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	d, err := db.Open(filepath.Join(t.TempDir(), "t.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
-	items, _ := d.StoreSearch(ctx, "facebook", "#cat", []db.Item{
+	d := dbtest.New(t)
+	ids, _, _ := d.UpsertItems(ctx, []db.Item{
 		{Platform: "facebook", ExternalID: "1", URL: "https://fb/1", MediaType: "image", Author: "Page A", MediaURLs: []string{ts.URL + "/a.jpg", ts.URL + "/b.jpg"}},
 		{Platform: "facebook", ExternalID: "2", URL: "https://fb/2", MediaType: "image", Author: "Page B", MediaURLs: []string{ts.URL + "/gone.jpg"}},
 	})
@@ -116,14 +109,14 @@ func TestDirectImages(t *testing.T) {
 		t.Fatalf("external tool must not run when direct links exist: %s", name)
 		return nil, nil, nil
 	}
-	for _, it := range items {
-		s, _, _ := d.QueueSave(ctx, it.ID)
+	for _, id := range ids {
+		s, _, _ := d.QueueSave(ctx, id)
 		if err := m.process(ctx, s.ID); err != nil {
 			t.Fatal(err)
 		}
 	}
 	byID := map[string]db.Item{}
-	lib, _ := d.Library(ctx, db.LibraryFilter{Status: "all"})
+	lib, _ := d.Items(ctx, db.ItemFilter{})
 	for _, it := range lib {
 		byID[it.ExternalID] = it
 	}
