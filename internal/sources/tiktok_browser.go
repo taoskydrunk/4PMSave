@@ -1,0 +1,207 @@
+package sources
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"math/rand/v2"
+	"net/url"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/chromedp/cdproto/network"
+	"github.com/chromedp/chromedp"
+
+	"github.com/taoskydrunk/4pmsave/internal/db"
+)
+
+// TikTokBrowser searches TikTok by driving a real Chrome on this machine and
+// reading the JSON that tiktok.com itself loads. The browser computes TikTok's
+// tokens and request signatures, so nothing has to be reverse engineered, and
+// a persistent profile keeps cookies between runs so TikTok sees a returning
+// visitor. It needs a residential (home) IP: datacenter IPs get blocked.
+type TikTokBrowser struct {
+	ChromePath string        // empty: find Chrome automatically
+	ProfileDir string        // persistent Chrome profile
+	Headless   bool          // false shows the window, e.g. to solve a captcha
+	BaseURL    string        // https://www.tiktok.com (tests point it elsewhere)
+	Timeout    time.Duration // whole search
+	Idle       time.Duration // stop after this long without new posts
+	mu         sync.Mutex    // a Chrome profile can be used by one browser at a time
+}
+
+func NewTikTokBrowser(chromePath, profileDir string, headless bool) *TikTokBrowser {
+	return &TikTokBrowser{ChromePath: chromePath, ProfileDir: profileDir, Headless: headless,
+		BaseURL: "https://www.tiktok.com", Timeout: 90 * time.Second, Idle: 12 * time.Second}
+}
+
+func (t *TikTokBrowser) Platform() string { return "tiktok" }
+
+// ErrBlocked means TikTok showed a captcha or login wall instead of results.
+var ErrBlocked = errors.New("tiktok: blocked by captcha or login wall")
+
+func (t *TikTokBrowser) searchURL(query string) string {
+	if tag, ok := strings.CutPrefix(query, "#"); ok {
+		return t.BaseURL + "/tag/" + url.PathEscape(tag)
+	}
+	return t.BaseURL + "/search/video?q=" + url.QueryEscape(query)
+}
+
+// isFeedResponse reports whether a response from the page carries posts.
+func isFeedResponse(u string) bool {
+	for _, p := range []string{"/api/challenge/item_list", "/api/search/item", "/api/search/general", "/api/search/video", "/api/recommend/item_list"} {
+		if strings.Contains(u, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *TikTokBrowser) Search(ctx context.Context, query string, limit int) ([]db.Item, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	query = strings.TrimSpace(query)
+
+	if t.ProfileDir != "" {
+		if err := os.MkdirAll(t.ProfileDir, 0o700); err != nil {
+			return nil, err
+		}
+	}
+	opts := append(chromedp.DefaultExecAllocatorOptions[:],
+		chromedp.Flag("headless", t.Headless),
+		chromedp.Flag("disable-blink-features", "AutomationControlled"),
+		chromedp.Flag("enable-automation", false),
+		chromedp.WindowSize(1280, 900),
+	)
+	if t.ProfileDir != "" {
+		opts = append(opts, chromedp.UserDataDir(t.ProfileDir))
+	}
+	if t.ChromePath != "" {
+		opts = append(opts, chromedp.ExecPath(t.ChromePath))
+	}
+	if os.Getuid() == 0 || os.Getenv("CI") != "" {
+		opts = append(opts, chromedp.NoSandbox) // containers and CI runners cannot use Chrome's sandbox
+	}
+	ctx, cancel := context.WithTimeout(ctx, t.Timeout)
+	defer cancel()
+	allocCtx, cancelAlloc := chromedp.NewExecAllocator(ctx, opts...)
+	defer cancelAlloc()
+	bctx, cancelBrowser := chromedp.NewContext(allocCtx)
+	defer cancelBrowser()
+
+	var (
+		mu      sync.Mutex
+		items   []db.Item
+		seen    = map[string]bool{}
+		pending = map[network.RequestID]bool{}
+		grew    = make(chan struct{}, 1)
+	)
+	collect := func(body []byte) {
+		mu.Lock()
+		defer mu.Unlock()
+		got, err := parseTikTokWeb(body, seen)
+		if err != nil || len(got) == 0 {
+			return
+		}
+		items = append(items, got...)
+		select {
+		case grew <- struct{}{}:
+		default:
+		}
+	}
+	// Listen must not run commands, so finished feed responses are handed to
+	// a goroutine that fetches their bodies.
+	ready := make(chan network.RequestID, 256)
+	err := chromedp.Listen(bctx, func(ev any) {
+		switch e := ev.(type) {
+		case *network.EventResponseReceived:
+			if e.Response != nil && isFeedResponse(e.Response.URL) {
+				mu.Lock()
+				pending[e.RequestID] = true
+				mu.Unlock()
+			}
+		case *network.EventLoadingFinished:
+			mu.Lock()
+			ok := pending[e.RequestID]
+			delete(pending, e.RequestID)
+			mu.Unlock()
+			if ok {
+				select {
+				case ready <- e.RequestID:
+				default:
+				}
+			}
+		}
+	})
+	if err != nil {
+		return nil, fmt.Errorf("tiktok browser: %w (is Chrome installed? set CHROME_PATH)", err)
+	}
+	go func() {
+		for {
+			select {
+			case <-bctx.Done():
+				return
+			case id := <-ready:
+				res, err := chromedp.Call(bctx, network.GetResponseBody, network.GetResponseBodyParams{RequestID: id})
+				if err == nil {
+					collect(res.Body)
+				}
+			}
+		}
+	}()
+
+	if _, err := chromedp.Call(bctx, network.Enable, network.EnableParams{}); err != nil {
+		return nil, fmt.Errorf("tiktok browser: %w", err)
+	}
+	if err := chromedp.Do(bctx, chromedp.Navigate(t.searchURL(query))); err != nil {
+		return nil, fmt.Errorf("tiktok browser: open %s: %w", t.searchURL(query), err)
+	}
+
+	// posts embedded in the first HTML (rehydration data)
+	embedded, _ := chromedp.Run(bctx, chromedp.Evaluate[string](`(() => {
+		const el = document.getElementById("__UNIVERSAL_DATA_FOR_REHYDRATION__") || document.getElementById("SIGI_STATE");
+		return el ? el.textContent : "";
+	})()`))
+	if embedded != "" {
+		collect([]byte(embedded))
+	}
+
+	idle := time.NewTimer(t.Idle)
+	defer idle.Stop()
+	for {
+		mu.Lock()
+		n := len(items)
+		mu.Unlock()
+		if n >= limit {
+			break
+		}
+		// scroll like a person: a screen at a time with uneven pauses
+		_, _ = chromedp.Run(bctx, chromedp.Evaluate[bool](`(window.scrollBy(0, window.innerHeight * (0.8 + Math.random() * 0.6)), true)`))
+		select {
+		case <-grew:
+			idle.Reset(t.Idle)
+		case <-idle.C:
+			goto done
+		case <-ctx.Done():
+			goto done
+		case <-time.After(time.Duration(900+rand.IntN(1200)) * time.Millisecond):
+		}
+	}
+done:
+	mu.Lock()
+	defer mu.Unlock()
+	if len(items) == 0 {
+		blocked, _ := chromedp.Run(bctx, chromedp.Evaluate[bool](`!!document.querySelector('[id*="captcha"], [class*="captcha"], [class*="LoginContainer"]')`))
+		if blocked {
+			return nil, fmt.Errorf("%w: run with TIKTOK_BROWSER_HEADLESS=false, solve it (or log in) once in the window; the profile remembers it", ErrBlocked)
+		}
+		log.Printf("tiktok browser: no posts for %q", query)
+	}
+	if len(items) > limit {
+		items = items[:limit]
+	}
+	return items, nil
+}

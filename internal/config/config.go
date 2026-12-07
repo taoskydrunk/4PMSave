@@ -13,19 +13,23 @@ import (
 )
 
 type Config struct {
-	Addr           string
-	DataDir        string
-	DownloadDir    string
-	ApifyToken     string
-	TikTokActor    string
-	ApifyBaseURL   string
-	FacebookActor  string
-	FacebookInput  string
-	SearchCacheTTL time.Duration
-	SearchLimit    int
-	Workers        int
-	YtDlpPath      string
-	GalleryDlPath  string
+	Addr            string
+	DataDir         string
+	DownloadDir     string
+	ApifyToken      string
+	TikTokActor     string
+	ApifyBaseURL    string
+	FacebookActor   string
+	TikTokSource    string // browser or apify
+	TikTokFallback  bool   // use Apify when the browser finds nothing
+	ChromePath      string
+	BrowserHeadless bool
+	FacebookInput   string
+	SearchCacheTTL  time.Duration
+	SearchLimit     int
+	Workers         int
+	YtDlpPath       string
+	GalleryDlPath   string
 }
 
 // LoadDotEnv sets variables from path that are not already set in the environment.
@@ -71,8 +75,19 @@ func Load() (Config, error) {
 		ApifyBaseURL:  env("APIFY_BASE_URL", "https://api.apify.com/v2"),
 		FacebookActor: env("APIFY_FACEBOOK_ACTOR", "scraper_one~facebook-posts-search"),
 		FacebookInput: os.Getenv("APIFY_FACEBOOK_INPUT"),
+		TikTokSource:  env("TIKTOK_SOURCE", "browser"),
+		ChromePath:    os.Getenv("CHROME_PATH"),
 		YtDlpPath:     env("YTDLP_PATH", "yt-dlp"),
 		GalleryDlPath: env("GALLERYDL_PATH", "gallery-dl"),
+	}
+	if c.TikTokSource != "browser" && c.TikTokSource != "apify" {
+		return c, fmt.Errorf("TIKTOK_SOURCE must be browser or apify")
+	}
+	if c.TikTokFallback, err = strconv.ParseBool(env("TIKTOK_FALLBACK_APIFY", "true")); err != nil {
+		return c, fmt.Errorf("TIKTOK_FALLBACK_APIFY: %w", err)
+	}
+	if c.BrowserHeadless, err = strconv.ParseBool(env("TIKTOK_BROWSER_HEADLESS", "true")); err != nil {
+		return c, fmt.Errorf("TIKTOK_BROWSER_HEADLESS: %w", err)
 	}
 	if c.SearchCacheTTL, err = time.ParseDuration(env("SEARCH_CACHE_TTL", "6h")); err != nil {
 		return c, fmt.Errorf("SEARCH_CACHE_TTL: %w", err)
