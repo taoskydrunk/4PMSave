@@ -32,3 +32,10 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# 4PMSave
+.env
+/bin/
+*.db
+*.db-wal
+*.db-shm
