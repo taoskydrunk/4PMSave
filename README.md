@@ -8,7 +8,7 @@
 
 ```
 ติดตาม (#tag / คำค้น) ──scheduler / ปุ่ม Sync──▶ scraper ──▶ PostgreSQL ◀── หน้าค้นหา / คลัง
-                                                (TikTok: Chrome บนเครื่อง, Facebook: Apify)
+                                                (TikTok, Facebook: Chrome บนเครื่อง / Apify เป็นตัวสำรอง)
 ```
 
 - หน้าค้นหาอ่านจากฐานข้อมูลเท่านั้น จึงตอบทันทีและไม่เสียเครดิต
@@ -33,14 +33,15 @@ make run            # = docker compose up -d --wait แล้ว go run ./cmd/4p
 - **ย้ายข้อมูลจาก v0.0.2 (SQLite):** `make import-sqlite` ครั้งเดียว รันซ้ำได้ไม่ซ้ำข้อมูล
 - **TikTok (`TIKTOK_SOURCE=browser`, ค่าเริ่มต้น):** เปิด Chrome แบบซ่อนหน้าต่างแล้วอ่านข้อมูลจาก tiktok.com เอง ฟรีและไม่ต้องใช้ token
   - ต้องใช้ IP บ้าน ถ้ารันบน cloud จะโดนบล็อก
-  - ถ้าเจอ captcha: ตั้ง `TIKTOK_BROWSER_HEADLESS=false` ใน `.env` รีสตาร์ทแอป แล้วกด Sync หน้าต่าง Chrome จะเปิดค้างรอให้แก้ captcha หรือ login ได้นานสุด 5 นาที แก้เสร็จระบบจะค้นต่อเอง ทำครั้งเดียวพอ เพราะ profile ที่ `~/.4pmsave/chrome-profile` จำไว้ จากนั้นกลับไปตั้งเป็น `true` ได้
+  - ถ้าเจอ captcha: ตั้ง `BROWSER_HEADLESS=false` ใน `.env` รีสตาร์ทแอป แล้วกด Sync หน้าต่าง Chrome จะเปิดค้างรอให้แก้ captcha หรือ login ได้นานสุด 5 นาที แก้เสร็จระบบจะค้นต่อเอง ทำครั้งเดียวพอ เพราะ profile ที่ `~/.4pmsave/chrome-profile` จำไว้ จากนั้นกลับไปตั้งเป็น `true` ได้
   - `#hashtag` เสถียรกว่าคำค้น
   - ถ้ามี `APIFY_TOKEN` และ Chrome หาไม่เจอ จะลอง Apify ต่อ (ปิดด้วย `TIKTOK_FALLBACK_APIFY=false`)
-- **ปิด Apify ทั้งหมด:** ตั้ง `APIFY_ENABLED=false` แล้วรีสตาร์ทแอป ระบบจะไม่เรียก Apify เลย
-  - TikTok ใช้ Chrome อย่างเดียว ไม่มี fallback
-  - Facebook จะไม่ sync และสร้างรายการติดตามใหม่ไม่ได้ แต่รายการเดิมยังอยู่ (รอไว้จนกว่าจะเปิดใหม่) และโพสต์ที่เก็บไว้ยังค้นหาได้
-  - ใช้ร่วมกับ `TIKTOK_SOURCE=apify` ไม่ได้ แอปจะไม่ยอมเริ่ม
-- **Facebook:** ใช้ Apify actor `scraper_one~facebook-posts-search` (ราว $2 ต่อ 1,000 โพสต์) ทุกรอบ sync เสียเครดิต จึงควรตั้ง "ครั้งละ" ให้น้อยและความถี่ให้ห่าง เปลี่ยน actor ได้ด้วย `APIFY_FACEBOOK_ACTOR` / `APIFY_FACEBOOK_INPUT`
+- **Facebook (`FACEBOOK_SOURCE=browser`, ค่าเริ่มต้น):** ค้นหน้า "โพสต์ล่าสุด" ของ Facebook ผ่าน Chrome ตัวเดียวกับ TikTok ฟรี
+  - **ต้อง login ครั้งแรก:** ตั้ง `BROWSER_HEADLESS=false` รีสตาร์ท กด Sync ของ Facebook แล้ว login ในหน้าต่าง Chrome (รอได้ 5 นาที) จากนั้นกลับไปตั้ง `true`
+  - **ใช้บัญชีรอง:** Facebook อาจล็อกบัญชีที่ดูเหมือนบอท ตั้ง sync ให้ห่าง (12 ชม.ขึ้นไป) และจำนวนต่อรอบน้อย
+  - เก็บเฉพาะโพสต์ที่มีวิดีโอหรือรูป ถ้าเจอ 0 โพสต์ทั้งที่ login แล้ว แอปจะเก็บข้อมูลดิบไว้ที่ `~/.4pmsave/debug/` เพื่อดูว่า Facebook เปลี่ยนรูปแบบอะไร (ข้อมูลอาจมีชื่อบัญชีของคุณ ตรวจก่อนส่งให้ใคร)
+  - ถ้า Chrome พังและมี `APIFY_TOKEN` จะลอง Apify actor `scraper_one~facebook-posts-search` ต่อ (ราว $2 ต่อ 1,000 โพสต์, ปิดด้วย `FACEBOOK_FALLBACK_APIFY=false`) หรือใช้ Apify ตรงๆ ด้วย `FACEBOOK_SOURCE=apify`
+- **ปิด Apify ทั้งหมด:** ตั้ง `APIFY_ENABLED=false` แล้วรีสตาร์ท ระบบจะใช้ Chrome อย่างเดียว ไม่มี fallback (ใช้ร่วมกับ `*_SOURCE=apify` ไม่ได้ แอปจะไม่ยอมเริ่ม)
 - **ดาวน์โหลด:** วิดีโอใช้ `yt-dlp` โพสต์รูปโหลดจากลิงก์ตรง (หรือ `gallery-dl`) ไฟล์อยู่ที่ `~/Downloads/4PMSave/<platform>/` ถ้าดาวน์โหลดเริ่มพัง ลอง `brew upgrade yt-dlp gallery-dl`
 - **ดาวน์โหลดอัตโนมัติ:** เปิดได้ทีละรายการติดตาม ระวังพื้นที่ดิสก์
 
@@ -58,7 +59,7 @@ internal/config/      อ่าน .env และ environment
 internal/db/          PostgreSQL: migrations (embed), items, watches, sync runs, saves
 internal/db/dbtest/   ให้แต่ละ test มี schema ของตัวเอง
 internal/watch/       Syncer: scheduler + sync ทีละรายการ + เก็บรูปปก + auto download
-internal/sources/     adapter: TikTok ผ่าน Chrome (chromedp) หรือ Apify, Facebook ผ่าน Apify
+internal/sources/     adapter: TikTok / Facebook ผ่าน Chrome (chromedp, browser.go) หรือ Apify
 internal/downloader/  job queue ที่เรียก yt-dlp / gallery-dl / โหลดรูปตรง
 internal/legacy/      นำเข้าข้อมูลจาก SQLite ของ v0.0.2
 internal/server/      JSON API และหน้าเว็บ (HTML/JS ที่ embed ไว้ใน binary)
@@ -81,7 +82,7 @@ internal/server/      JSON API และหน้าเว็บ (HTML/JS ที
 ## Roadmap
 
 1. ~~ค้นหา TikTok และบันทึกลงเครื่อง~~
-2. ~~Facebook (Apify)~~
+2. ~~Facebook (Apify → Chrome)~~
 3. ~~TikTok ไม่ต้องพึ่ง Apify~~
 4. ~~ติดตาม + sync ตามเวลา + PostgreSQL~~
 5. Google Drive (Google OAuth, scope `drive.file`)

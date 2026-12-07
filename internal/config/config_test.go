@@ -25,3 +25,28 @@ func TestApifySwitch(t *testing.T) {
 		t.Fatal("TIKTOK_SOURCE=apify with Apify off must fail")
 	}
 }
+
+func TestSources(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	c, err := Load()
+	if err != nil || c.FacebookSource != "browser" || !c.FacebookFallback || !c.BrowserHeadless {
+		t.Fatalf("defaults: %+v %v", c, err)
+	}
+	t.Setenv("TIKTOK_BROWSER_HEADLESS", "false") // old name still works
+	if c, _ = Load(); c.BrowserHeadless {
+		t.Fatal("TIKTOK_BROWSER_HEADLESS=false ignored")
+	}
+	t.Setenv("BROWSER_HEADLESS", "true")
+	if c, _ = Load(); !c.BrowserHeadless {
+		t.Fatal("BROWSER_HEADLESS wins")
+	}
+	t.Setenv("FACEBOOK_SOURCE", "x")
+	if _, err = Load(); err == nil {
+		t.Fatal("bad FACEBOOK_SOURCE")
+	}
+	t.Setenv("FACEBOOK_SOURCE", "apify")
+	t.Setenv("APIFY_ENABLED", "false")
+	if _, err = Load(); err == nil {
+		t.Fatal("FACEBOOK_SOURCE=apify with Apify off must fail")
+	}
+}

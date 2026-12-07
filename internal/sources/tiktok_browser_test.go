@@ -121,7 +121,7 @@ func TestTikTokBrowserAgainstFakeSite(t *testing.T) {
 	ts := fakeTikTok(t)
 	defer ts.Close()
 
-	b := NewTikTokBrowser(chrome, t.TempDir(), true)
+	b := NewTikTokBrowser(NewBrowser(chrome, t.TempDir(), true))
 	b.BaseURL = ts.URL
 	b.Timeout = 60 * time.Second
 	b.Idle = 4 * time.Second

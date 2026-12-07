@@ -12,24 +12,26 @@ import (
 )
 
 type Config struct {
-	Addr            string
-	DataDir         string
-	DownloadDir     string
-	ApifyEnabled    bool // master switch for every Apify call
-	ApifyToken      string
-	TikTokActor     string
-	ApifyBaseURL    string
-	FacebookActor   string
-	TikTokSource    string // browser or apify
-	TikTokFallback  bool   // use Apify when the browser finds nothing
-	ChromePath      string
-	BrowserHeadless bool
-	FacebookInput   string
-	DatabaseURL     string
-	Scheduler       bool // sync due watches automatically
-	Workers         int
-	YtDlpPath       string
-	GalleryDlPath   string
+	Addr             string
+	DataDir          string
+	DownloadDir      string
+	ApifyEnabled     bool // master switch for every Apify call
+	ApifyToken       string
+	TikTokActor      string
+	ApifyBaseURL     string
+	FacebookActor    string
+	TikTokSource     string // browser or apify
+	TikTokFallback   bool   // use Apify when the browser finds nothing
+	FacebookSource   string // browser or apify
+	FacebookFallback bool   // use Apify when the browser fails
+	ChromePath       string
+	BrowserHeadless  bool
+	FacebookInput    string
+	DatabaseURL      string
+	Scheduler        bool // sync due watches automatically
+	Workers          int
+	YtDlpPath        string
+	GalleryDlPath    string
 }
 
 // LoadDotEnv sets variables from path that are not already set in the environment.
@@ -81,8 +83,11 @@ func Load() (Config, error) {
 		YtDlpPath:     env("YTDLP_PATH", "yt-dlp"),
 		GalleryDlPath: env("GALLERYDL_PATH", "gallery-dl"),
 	}
-	if c.TikTokSource != "browser" && c.TikTokSource != "apify" {
-		return c, fmt.Errorf("TIKTOK_SOURCE must be browser or apify")
+	c.FacebookSource = env("FACEBOOK_SOURCE", "browser")
+	for k, v := range map[string]string{"TIKTOK_SOURCE": c.TikTokSource, "FACEBOOK_SOURCE": c.FacebookSource} {
+		if v != "browser" && v != "apify" {
+			return c, fmt.Errorf("%s must be browser or apify", k)
+		}
 	}
 	if c.ApifyEnabled, err = strconv.ParseBool(env("APIFY_ENABLED", "true")); err != nil {
 		return c, fmt.Errorf("APIFY_ENABLED: %w", err)
@@ -90,11 +95,18 @@ func Load() (Config, error) {
 	if !c.ApifyEnabled && c.TikTokSource == "apify" {
 		return c, fmt.Errorf("TIKTOK_SOURCE=apify needs APIFY_ENABLED=true")
 	}
+	if !c.ApifyEnabled && c.FacebookSource == "apify" {
+		return c, fmt.Errorf("FACEBOOK_SOURCE=apify needs APIFY_ENABLED=true")
+	}
+	if c.FacebookFallback, err = strconv.ParseBool(env("FACEBOOK_FALLBACK_APIFY", "true")); err != nil {
+		return c, fmt.Errorf("FACEBOOK_FALLBACK_APIFY: %w", err)
+	}
 	if c.TikTokFallback, err = strconv.ParseBool(env("TIKTOK_FALLBACK_APIFY", "true")); err != nil {
 		return c, fmt.Errorf("TIKTOK_FALLBACK_APIFY: %w", err)
 	}
-	if c.BrowserHeadless, err = strconv.ParseBool(env("TIKTOK_BROWSER_HEADLESS", "true")); err != nil {
-		return c, fmt.Errorf("TIKTOK_BROWSER_HEADLESS: %w", err)
+	// BROWSER_HEADLESS covers every site; TIKTOK_BROWSER_HEADLESS is its old name
+	if c.BrowserHeadless, err = strconv.ParseBool(env("BROWSER_HEADLESS", env("TIKTOK_BROWSER_HEADLESS", "true"))); err != nil {
+		return c, fmt.Errorf("BROWSER_HEADLESS: %w", err)
 	}
 	if c.Scheduler, err = strconv.ParseBool(env("SCHEDULER", "true")); err != nil {
 		return c, fmt.Errorf("SCHEDULER: %w", err)

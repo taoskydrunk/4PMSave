@@ -33,9 +33,9 @@ func main() {
 		log.Printf("WARNING: ADDR=%s is reachable from other devices and there is no login yet", cfg.Addr)
 	}
 	if !cfg.ApifyEnabled {
-		log.Printf("Apify: off (APIFY_ENABLED=false); Facebook sync and the TikTok fallback are disabled")
-	} else if cfg.ApifyToken == "" {
-		log.Printf("WARNING: APIFY_TOKEN is empty; Facebook search (and TikTok when TIKTOK_SOURCE=apify) will fail")
+		log.Printf("Apify: off (APIFY_ENABLED=false); searches use local Chrome only")
+	} else if cfg.ApifyToken == "" && (cfg.TikTokSource == "apify" || cfg.FacebookSource == "apify") {
+		log.Printf("WARNING: APIFY_TOKEN is empty; searches set to apify will fail")
 	}
 	for _, dir := range []string{cfg.DataDir, cfg.DownloadDir} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -69,25 +69,24 @@ func main() {
 	if err := dl.Start(ctx, cfg.Workers); err != nil {
 		log.Fatal(err)
 	}
+	// one Chrome profile for every site: logins live there, and the browser
+	// serialises searches so two never use the profile at once
+	browser := sources.NewBrowser(cfg.ChromePath, filepath.Join(cfg.DataDir, "chrome-profile"), cfg.BrowserHeadless)
+	browser.DebugDir = filepath.Join(cfg.DataDir, "debug")
+	apifyOK := cfg.ApifyEnabled && cfg.ApifyToken != ""
+
 	tiktokApify := sources.NewTikTokApify(cfg.ApifyToken, cfg.TikTokActor)
 	tiktokApify.BaseURL = cfg.ApifyBaseURL
-	var tiktok sources.Source = tiktokApify
-	useFallback := cfg.ApifyEnabled && cfg.TikTokFallback && cfg.ApifyToken != ""
-	if cfg.TikTokSource == "browser" {
-		browser := sources.NewTikTokBrowser(cfg.ChromePath, filepath.Join(cfg.DataDir, "chrome-profile"), cfg.BrowserHeadless)
-		tiktok = browser
-		if useFallback {
-			tiktok = sources.Fallback{Primary: browser, Secondary: tiktokApify}
-		}
-	}
-	log.Printf("TikTok search: %s (Apify fallback: %v)", cfg.TikTokSource, cfg.TikTokSource == "browser" && useFallback)
-	srcs := map[string]sources.Source{tiktok.Platform(): tiktok}
-	syncPlatforms := []string{tiktok.Platform()}
-	if cfg.ApifyEnabled {
-		facebook := sources.NewFacebookApify(cfg.ApifyToken, cfg.FacebookActor, cfg.FacebookInput)
-		facebook.BaseURL = cfg.ApifyBaseURL
-		srcs[facebook.Platform()] = facebook
-		syncPlatforms = append(syncPlatforms, facebook.Platform())
+	tiktok := pick(cfg.TikTokSource, sources.NewTikTokBrowser(browser), tiktokApify, cfg.TikTokFallback && apifyOK)
+
+	facebookApify := sources.NewFacebookApify(cfg.ApifyToken, cfg.FacebookActor, cfg.FacebookInput)
+	facebookApify.BaseURL = cfg.ApifyBaseURL
+	facebook := pick(cfg.FacebookSource, sources.NewFacebookBrowser(browser), facebookApify, cfg.FacebookFallback && apifyOK)
+
+	srcs := map[string]sources.Source{"tiktok": tiktok, "facebook": facebook}
+	syncPlatforms := []string{"tiktok", "facebook"}
+	for _, k := range syncPlatforms {
+		log.Printf("%s search: %s", k, describe(srcs[k]))
 	}
 	thumbDir := filepath.Join(cfg.DataDir, "thumbs")
 	syncer := watch.New(store, srcs, dl, thumbDir)
@@ -114,5 +113,28 @@ func main() {
 	log.Printf("4PMSave running at http://%s (files saved to %s)", cfg.Addr, cfg.DownloadDir)
 	if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
+	}
+}
+
+// pick returns the browser or Apify source, with Apify as a fallback for the
+// browser when allowed.
+func pick(kind string, browser, apify sources.Source, fallback bool) sources.Source {
+	if kind == "apify" {
+		return apify
+	}
+	if fallback {
+		return sources.Fallback{Primary: browser, Secondary: apify}
+	}
+	return browser
+}
+
+func describe(s sources.Source) string {
+	switch s := s.(type) {
+	case sources.Fallback:
+		return describe(s.Primary) + " (Apify fallback)"
+	case *sources.TikTokBrowser, *sources.FacebookBrowser:
+		return "local Chrome"
+	default:
+		return "Apify"
 	}
 }
