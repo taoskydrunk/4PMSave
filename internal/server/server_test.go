@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -61,5 +64,79 @@ func TestSearchUsesCacheAndSaveQueues(t *testing.T) {
 	h.ServeHTTP(rr, httptest.NewRequest("GET", "/", nil))
 	if rr.Code != 200 {
 		t.Fatalf("index: %d", rr.Code)
+	}
+}
+
+func TestWithin(t *testing.T) {
+	for _, c := range []struct {
+		path string
+		want bool
+	}{
+		{"/dl/tiktok/a.mp4", true},
+		{"/dl", true},
+		{"/dl/../etc/passwd", false},
+		{"/dlx/a.mp4", false},
+		{"/etc/passwd", false},
+	} {
+		if got := within("/dl", c.path); got != c.want {
+			t.Errorf("within(/dl, %s) = %v", c.path, got)
+		}
+	}
+}
+
+func TestServeSavedFile(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	d, err := db.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	items, _ := d.StoreSearch(ctx, "tiktok", "#a", []db.Item{{Platform: "tiktok", ExternalID: "1", URL: "u", MediaType: "video"}})
+	sv, _, _ := d.QueueSave(ctx, items[0].ID)
+	s := &Server{DB: d, DownloadDir: dir}
+	h := s.Handler()
+
+	get := func(path string) *httptest.ResponseRecorder {
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, httptest.NewRequest("GET", path, nil))
+		return rr
+	}
+	base := "/api/saves/" + strconv.FormatInt(sv.ID, 10) + "/files"
+	if rr := get(base); rr.Code != http.StatusNotFound {
+		t.Fatalf("queued save must have no files, got %d", rr.Code)
+	}
+
+	// a file outside the download dir must never be served
+	outside := filepath.Join(t.TempDir(), "secret.mp4")
+	os.WriteFile(outside, []byte("secret"), 0o644)
+	d.UpdateSave(ctx, sv.ID, db.StatusDone, outside, "")
+	if rr := get(base + "/0"); rr.Code != http.StatusForbidden {
+		t.Fatalf("outside file: got %d", rr.Code)
+	}
+
+	video := filepath.Join(dir, "tiktok", "a_1.mp4")
+	os.MkdirAll(filepath.Dir(video), 0o755)
+	os.WriteFile(video, []byte("fake-mp4"), 0o644)
+	d.UpdateSave(ctx, sv.ID, db.StatusDone, video, "")
+	rr := get(base)
+	if rr.Code != 200 || !strings.Contains(rr.Body.String(), `"kind":"video"`) {
+		t.Fatalf("list: %d %s", rr.Code, rr.Body)
+	}
+	if rr := get(base + "/0"); rr.Code != 200 || rr.Body.String() != "fake-mp4" {
+		t.Fatalf("serve: %d %q", rr.Code, rr.Body)
+	}
+	if rr := get(base + "/1"); rr.Code != http.StatusNotFound {
+		t.Fatalf("out of range: %d", rr.Code)
+	}
+
+	// image post saved as a folder of files
+	folder := filepath.Join(dir, "tiktok", "b_2")
+	os.MkdirAll(folder, 0o755)
+	os.WriteFile(filepath.Join(folder, "2.jpg"), []byte("img2"), 0o644)
+	os.WriteFile(filepath.Join(folder, "1.jpg"), []byte("img1"), 0o644)
+	d.UpdateSave(ctx, sv.ID, db.StatusDone, folder, "")
+	if rr := get(base + "/0"); rr.Body.String() != "img1" {
+		t.Fatalf("folder first file: %q", rr.Body)
 	}
 }

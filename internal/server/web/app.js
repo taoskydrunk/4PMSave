@@ -31,13 +31,29 @@ function setBadge(card, save) {
   if (st === "queued" || st === "downloading") polling.set(save.id, card);
 }
 
-function renderCard(item) {
+function renderCard(item, local) {
   const card = $("#card-tpl").content.firstElementChild.cloneNode(true);
   const a = card.querySelector(".thumb");
-  a.href = item.url;
   const img = card.querySelector("img");
   img.onerror = () => img.remove(); // TikTok cover links expire after a while
-  if (item.thumb_url) img.src = item.thumb_url; else img.remove();
+  if (local && item.save && item.save.status === "done") {
+    // library: preview and open the downloaded file instead of the original post
+    const src = `/api/saves/${item.save.id}/files/0`;
+    if (item.media_type === "video") {
+      const v = document.createElement("video");
+      v.muted = true; v.preload = "metadata"; v.src = src + "#t=0.1";
+      v.onerror = () => { if (item.thumb_url) { v.replaceWith(img); img.src = item.thumb_url; } };
+      img.replaceWith(v);
+    } else {
+      img.src = src;
+    }
+    a.removeAttribute("target");
+    a.href = "#";
+    a.onclick = (e) => { e.preventDefault(); openViewer(item); };
+  } else {
+    a.href = item.url;
+    if (item.thumb_url) img.src = item.thumb_url; else img.remove();
+  }
   card.querySelector(".type").textContent = `${item.platform} · ${item.media_type === "image" ? "รูป" : "วิดีโอ"}`;
   card.querySelector(".author").textContent = item.author ? "@" + item.author : "";
   const t = card.querySelector("time");
@@ -60,8 +76,51 @@ function renderCard(item) {
   return card;
 }
 
-function render(grid, items) {
-  grid.replaceChildren(...items.map(renderCard));
+function render(grid, items, local = false) {
+  grid.replaceChildren(...items.map((it) => renderCard(it, local)));
+}
+
+async function openViewer(item) {
+  const box = $("#viewer");
+  const stage = $("#viewer-stage");
+  const info = $("#viewer-info");
+  stage.replaceChildren();
+  info.textContent = "กำลังเปิด…";
+  box.hidden = false;
+  let files;
+  try {
+    files = (await api(`/api/saves/${item.save.id}/files`)).files;
+  } catch (e) {
+    info.textContent = e.message;
+    return;
+  }
+  let i = 0;
+  const show = () => {
+    const f = files[i];
+    let el;
+    if (f.kind === "video") {
+      el = document.createElement("video");
+      el.controls = true; el.autoplay = true; el.playsInline = true;
+    } else if (f.kind === "image") {
+      el = document.createElement("img");
+    } else {
+      el = document.createElement("a");
+      el.textContent = "เปิดไฟล์ " + f.name; el.target = "_blank";
+      el.href = f.url;
+    }
+    if (el.tagName !== "A") el.src = f.url;
+    stage.replaceChildren(el);
+    info.textContent = (files.length > 1 ? `${i + 1}/${files.length} · ` : "") + f.name;
+  };
+  $("#viewer-prev").hidden = $("#viewer-next").hidden = files.length < 2;
+  $("#viewer-prev").onclick = () => { i = (i - 1 + files.length) % files.length; show(); };
+  $("#viewer-next").onclick = () => { i = (i + 1) % files.length; show(); };
+  show();
+}
+
+function closeViewer() {
+  $("#viewer").hidden = true;
+  $("#viewer-stage").replaceChildren(); // stops playback
 }
 
 async function doSearch(ev) {
@@ -91,7 +150,7 @@ async function loadLibrary(ev) {
   const params = new URLSearchParams({ hashtag: $("#hashtag").value.replace(/^#/, ""), sort: $("#library-sort").value });
   try {
     const res = await api("/api/library?" + params);
-    render($("#library-grid"), res.items);
+    render($("#library-grid"), res.items, true);
     msg.className = "msg";
     msg.textContent = `ดาวน์โหลดแล้ว ${res.items.length} รายการ`;
   } catch (e) {
@@ -117,6 +176,14 @@ async function init() {
   document.querySelectorAll(".tab").forEach((t) => (t.onclick = () => { show(t.dataset.view); if (t.dataset.view === "library") loadLibrary(); }));
   $("#search-form").onsubmit = doSearch;
   $("#library-form").onsubmit = loadLibrary;
+  $("#viewer-close").onclick = closeViewer;
+  $("#viewer").onclick = (e) => { if (e.target.id === "viewer") closeViewer(); };
+  document.addEventListener("keydown", (e) => {
+    if ($("#viewer").hidden) return;
+    if (e.key === "Escape") closeViewer();
+    if (e.key === "ArrowLeft") $("#viewer-prev").click();
+    if (e.key === "ArrowRight") $("#viewer-next").click();
+  });
   const cfg = await api("/api/config");
   for (const p of cfg.platforms.sort()) $("#platform").append(new Option(p, p));
   $("#footer").textContent = `ไฟล์จะถูกบันทึกที่ ${cfg.download_dir}`;

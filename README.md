@@ -44,6 +44,8 @@ internal/server/      JSON API และหน้าเว็บ (HTML/JS ที
 | GET | `/api/library?hashtag=cat&status=saved&sort=oldest` | คลัง: แสดงเฉพาะที่ดาวน์โหลดเสร็จแล้ว (`status=all` ดูทุกอย่างที่เคยค้นเจอผ่าน API) |
 | POST | `/api/items/{id}/save` | สั่งบันทึกลงเครื่อง |
 | GET | `/api/saves/{id}` | สถานะการบันทึก |
+| GET | `/api/saves/{id}/files` | รายชื่อไฟล์ที่ดาวน์โหลดแล้ว (โพสต์รูปอาจมีหลายไฟล์) |
+| GET | `/api/saves/{id}/files/{n}` | เปิดไฟล์จากเครื่อง (เฉพาะไฟล์ใน DOWNLOAD_DIR) |
 
 ## Roadmap
 

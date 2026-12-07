@@ -108,7 +108,8 @@ func (m *Manager) download(ctx context.Context, it db.Item) (string, error) {
 		if err != nil {
 			return "", toolErr("gallery-dl", err, errb)
 		}
-		return lastPath(out, filepath.Join(dir, safe(it.Author)+"_"+it.ExternalID)), nil
+		_ = out
+		return filepath.Join(dir, safe(it.Author)+"_"+it.ExternalID), nil // folder: an image post can hold several files
 	}
 
 	tmpl := filepath.Join(dir, "%(uploader|unknown)s_%(id)s.%(ext)s")

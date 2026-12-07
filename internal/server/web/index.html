@@ -45,6 +45,16 @@
 
 <footer id="footer"></footer>
 
+<div id="viewer" hidden>
+  <div class="viewer-box">
+    <button id="viewer-close" aria-label="ปิด">✕</button>
+    <button id="viewer-prev" aria-label="ก่อนหน้า">‹</button>
+    <div id="viewer-stage"></div>
+    <button id="viewer-next" aria-label="ถัดไป">›</button>
+    <p id="viewer-info"></p>
+  </div>
+</div>
+
 <template id="card-tpl">
   <article class="card">
     <a class="thumb" target="_blank" rel="noopener noreferrer"><img loading="lazy" referrerpolicy="no-referrer" alt=""><span class="type"></span></a>
