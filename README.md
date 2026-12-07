@@ -41,7 +41,7 @@ internal/server/      JSON API และหน้าเว็บ (HTML/JS ที
 | Method | Path | หน้าที่ |
 |---|---|---|
 | GET | `/api/search?q=%23cat&platform=tiktok&sort=newest&refresh=1` | ค้นหา (มี cache) |
-| GET | `/api/library?hashtag=cat&status=saved&sort=oldest` | คลังที่เคยค้นหรือบันทึก |
+| GET | `/api/library?hashtag=cat&status=saved&sort=oldest` | คลัง: ค่าเริ่มต้นแสดงเฉพาะที่สั่งบันทึก, `status=all` แสดงทุกอย่างที่เคยค้นเจอ |
 | POST | `/api/items/{id}/save` | สั่งบันทึกลงเครื่อง |
 | GET | `/api/saves/{id}` | สถานะการบันทึก |
 

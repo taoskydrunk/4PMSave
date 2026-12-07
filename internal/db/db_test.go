@@ -32,7 +32,10 @@ func TestSearchCacheAndLibrary(t *testing.T) {
 	if _, ok, _ := d.RecentSearch(ctx, "tiktok", "#cat", time.Now().Add(time.Hour)); ok {
 		t.Fatal("expected cache miss for stale search")
 	}
-	lib, _ := d.Library(ctx, LibraryFilter{Hashtag: "#cat"})
+	if lib, _ := d.Library(ctx, LibraryFilter{}); len(lib) != 0 {
+		t.Fatalf("default library must only show saved items, got %d", len(lib))
+	}
+	lib, _ := d.Library(ctx, LibraryFilter{Hashtag: "#cat", Status: "all"})
 	if len(lib) != 1 || lib[0].ExternalID != "old" {
 		t.Fatalf("hashtag filter (case-insensitive): %+v", lib)
 	}
