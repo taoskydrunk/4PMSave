@@ -11,6 +11,7 @@
                                                 (TikTok: Chrome บนเครื่อง, Facebook: Apify)
 ```
 
+- ติดตามคำเดียวได้หลายแพลตฟอร์มพร้อมกัน (ค่าเริ่มต้น "ทั้งหมด") หน้าติดตามรวมเป็นแถวเดียวต่อคำค้น ปรับความถี่ เปิดปิด Sync หรือลบ จะทำกับทุกแพลตฟอร์มของคำนั้น
 - หน้าค้นหาอ่านจากฐานข้อมูลเท่านั้น จึงตอบทันทีและไม่เสียเครดิต
 - ถ้าค้นคำที่ยังไม่ได้ติดตาม จะมีปุ่ม "ติดตาม + sync ตอนนี้"
 - Sync ทำทีละรายการ และเว้นช่วงแบบสุ่มเมื่อเป็นแพลตฟอร์มเดียวกัน เพื่อลดโอกาสโดนบล็อก รอบถัดไปจะสุ่มคลาดเคลื่อน ±10%
@@ -73,7 +74,7 @@ internal/server/      JSON API และหน้าเว็บ (HTML/JS ที
 | POST | `/api/items/{id}/save` | สั่งบันทึกลงเครื่อง |
 | GET | `/api/saves/{id}` | สถานะการบันทึก |
 | GET | `/api/saves/{id}/files`, `/files/{n}` | ไฟล์ที่ดาวน์โหลดแล้ว (เฉพาะใน DOWNLOAD_DIR) |
-| GET / POST | `/api/watches` | รายการติดตาม / เพิ่ม (`{"platform","query","interval_minutes","max_items","auto_download","sync_now"}`) |
+| GET / POST | `/api/watches` | รายการติดตาม / เพิ่ม (`{"platforms":[] = ทุกแพลตฟอร์ม,"query","interval_minutes","max_items","auto_download","sync_now"}`) |
 | PATCH / DELETE | `/api/watches/{id}` | แก้ความถี่ จำนวน เปิดปิด / เลิกติดตาม (โพสต์ที่เก็บแล้วยังอยู่) |
 | POST | `/api/watches/{id}/sync` | sync ตอนนี้ |
 | GET | `/api/watches/{id}/runs` | ประวัติ sync 20 รอบล่าสุด |

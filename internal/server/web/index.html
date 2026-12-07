@@ -34,7 +34,7 @@
 
 <section id="watches-view" hidden>
   <form id="watch-form">
-    <select id="w-platform"></select>
+    <span id="w-platforms" class="checks" title="แพลตฟอร์มที่จะติดตาม"></span>
     <input id="w-query" placeholder="#hashtag หรือคำค้นที่จะติดตาม" autocomplete="off" required>
     <label>ทุก <select id="w-interval">
       <option value="60">1 ชม.</option>
@@ -49,7 +49,7 @@
   </form>
   <p id="watch-msg" class="msg"></p>
   <table id="watch-table">
-    <thead><tr><th>แพลตฟอร์ม</th><th>ติดตาม</th><th>ความถี่</th><th>โพสต์</th><th>สถานะ</th><th>Sync ถัดไป</th><th>โหลดอัตโนมัติ</th><th>เปิดใช้</th><th></th></tr></thead>
+    <thead><tr><th>ติดตาม</th><th>แพลตฟอร์ม · สถานะ</th><th>ความถี่</th><th>โพสต์</th><th>Sync ถัดไป</th><th>โหลดอัตโนมัติ</th><th>เปิดใช้</th><th></th></tr></thead>
     <tbody></tbody>
   </table>
 </section>
@@ -82,7 +82,7 @@
 
 <dialog id="runs-dialog">
   <h3 id="runs-title"></h3>
-  <table><thead><tr><th>เริ่ม</th><th>สถานะ</th><th>เจอ</th><th>ใหม่</th><th>error</th></tr></thead><tbody id="runs-body"></tbody></table>
+  <table><thead><tr><th>เริ่ม</th><th>แพลตฟอร์ม</th><th>สถานะ</th><th>เจอ</th><th>ใหม่</th><th>error</th></tr></thead><tbody id="runs-body"></tbody></table>
   <form method="dialog"><button>ปิด</button></form>
 </dialog>
 

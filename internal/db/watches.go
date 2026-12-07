@@ -54,8 +54,13 @@ func scanWatch(row pgx.Row) (Watch, error) {
 	return w, err
 }
 
+// ListWatches returns every watch, the platforms of one query next to each other.
 func (d *DB) ListWatches(ctx context.Context) ([]Watch, error) {
-	rows, err := d.pool.Query(ctx, `SELECT `+watchCols+` FROM watches w WHERE w.user_id=$1 ORDER BY w.platform, lower(w.query)`, DefaultUserID)
+	return d.queryWatches(ctx, `SELECT `+watchCols+` FROM watches w WHERE w.user_id=$1 ORDER BY lower(w.query), w.platform`, DefaultUserID)
+}
+
+func (d *DB) queryWatches(ctx context.Context, sql string, args ...any) ([]Watch, error) {
+	rows, err := d.pool.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -79,6 +84,12 @@ func (d *DB) GetWatch(ctx context.Context, id int64) (Watch, error) {
 func (d *DB) FindWatch(ctx context.Context, platform, query string) (Watch, error) {
 	return scanWatch(d.pool.QueryRow(ctx, `SELECT `+watchCols+` FROM watches w WHERE w.user_id=$1 AND w.platform=$2 AND lower(w.query)=lower($3)`,
 		DefaultUserID, platform, strings.TrimSpace(query)))
+}
+
+// FindWatches returns the watches for query on every platform.
+func (d *DB) FindWatches(ctx context.Context, query string) ([]Watch, error) {
+	return d.queryWatches(ctx, `SELECT `+watchCols+` FROM watches w WHERE w.user_id=$1 AND lower(w.query)=lower($2) ORDER BY w.platform`,
+		DefaultUserID, strings.TrimSpace(query))
 }
 
 // CreateWatch adds a watch that is due immediately.
