@@ -39,6 +39,7 @@ type Item struct {
 	Hashtags   []string  `json:"hashtags"`
 	PostedAt   time.Time `json:"posted_at"`
 	ThumbURL   string    `json:"thumb_url"`
+	MediaURLs  []string  `json:"-"` // direct image links, when the source gives them
 	Save       *Save     `json:"save,omitempty"`
 }
 
@@ -116,10 +117,35 @@ func Open(path string) (*DB, error) {
 		s.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
+	if err := addColumn(s, "media_items", "media_urls", "TEXT NOT NULL DEFAULT '[]'"); err != nil {
+		s.Close()
+		return nil, fmt.Errorf("migrate: %w", err)
+	}
 	return &DB{sql: s}, nil
 }
 
 func (d *DB) Close() error { return d.sql.Close() }
+
+// addColumn adds a column to a table created by an older version.
+func addColumn(s *sql.DB, table, col, def string) error {
+	rows, err := s.Query(`SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return err
+		}
+		if name == col {
+			return nil
+		}
+	}
+	rows.Close()
+	_, err = s.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + col + ` ` + def)
+	return err
+}
 
 // RecentSearch returns the cached items of a search fetched after since.
 func (d *DB) RecentSearch(ctx context.Context, platform, query string, since time.Time) ([]Item, bool, error) {
@@ -155,15 +181,19 @@ func (d *DB) StoreSearch(ctx context.Context, platform, query string, items []It
 	}
 	for _, it := range items {
 		tags, _ := json.Marshal(it.Hashtags)
+		if it.MediaURLs == nil {
+			it.MediaURLs = []string{}
+		}
+		media, _ := json.Marshal(it.MediaURLs)
 		var id int64
 		err := tx.QueryRowContext(ctx, `INSERT INTO media_items
-			(platform, external_id, url, media_type, caption, author, hashtags, posted_at, thumb_url, fetched_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			(platform, external_id, url, media_type, caption, author, hashtags, posted_at, thumb_url, media_urls, fetched_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(platform, external_id) DO UPDATE SET
 			  url=excluded.url, media_type=excluded.media_type, caption=excluded.caption, author=excluded.author,
-			  hashtags=excluded.hashtags, posted_at=excluded.posted_at, thumb_url=excluded.thumb_url, fetched_at=excluded.fetched_at
+			  hashtags=excluded.hashtags, posted_at=excluded.posted_at, thumb_url=excluded.thumb_url, media_urls=excluded.media_urls, fetched_at=excluded.fetched_at
 			RETURNING id`,
-			it.Platform, it.ExternalID, it.URL, it.MediaType, it.Caption, it.Author, string(tags), nullTime(it.PostedAt), it.ThumbURL, now).Scan(&id)
+			it.Platform, it.ExternalID, it.URL, it.MediaType, it.Caption, it.Author, string(tags), nullTime(it.PostedAt), it.ThumbURL, string(media), now).Scan(&id)
 		if err != nil {
 			return nil, fmt.Errorf("upsert %s/%s: %w", it.Platform, it.ExternalID, err)
 		}
@@ -178,14 +208,19 @@ func (d *DB) StoreSearch(ctx context.Context, platform, query string, items []It
 }
 
 type LibraryFilter struct {
-	Hashtag string // without '#'
-	Status  string // "" (downloaded only), "all", "unsaved", or a save status
-	Sort    string // "newest" (default) or "oldest"
+	Platform string
+	Hashtag  string // without '#'
+	Status   string // "" (downloaded only), "all", "unsaved", or a save status
+	Sort     string // "newest" (default) or "oldest"
 }
 
 func (d *DB) Library(ctx context.Context, f LibraryFilter) ([]Item, error) {
 	var where []string
 	var args []any
+	if f.Platform != "" {
+		where = append(where, `m.platform = ?`)
+		args = append(args, f.Platform)
+	}
 	if f.Hashtag != "" {
 		where = append(where, `EXISTS (SELECT 1 FROM json_each(m.hashtags) WHERE lower(value) = lower(?))`)
 		args = append(args, strings.TrimPrefix(f.Hashtag, "#"))
@@ -212,7 +247,7 @@ func (d *DB) listItems(ctx context.Context, clause string, args []any, sort stri
 	if sort == "oldest" {
 		order = "ASC"
 	}
-	q := `SELECT m.id, m.platform, m.external_id, m.url, m.media_type, m.caption, m.author, m.hashtags, m.posted_at, m.thumb_url,
+	q := `SELECT m.id, m.platform, m.external_id, m.url, m.media_type, m.caption, m.author, m.hashtags, m.posted_at, m.thumb_url, m.media_urls,
 		s.id, s.target, s.status, s.file_path, s.error, s.updated_at
 		FROM media_items m
 		LEFT JOIN saves s ON s.item_id = m.id AND s.user_id = ` + fmt.Sprint(DefaultUserID) + ` AND s.target = '` + TargetLocal + `'
@@ -226,16 +261,17 @@ func (d *DB) listItems(ctx context.Context, clause string, args []any, sort stri
 	items := []Item{}
 	for rows.Next() {
 		var it Item
-		var tags string
+		var tags, media string
 		var posted sql.NullTime
 		var sid sql.NullInt64
 		var target, status, path, serr sql.NullString
 		var updated sql.NullTime
-		if err := rows.Scan(&it.ID, &it.Platform, &it.ExternalID, &it.URL, &it.MediaType, &it.Caption, &it.Author, &tags, &posted, &it.ThumbURL,
+		if err := rows.Scan(&it.ID, &it.Platform, &it.ExternalID, &it.URL, &it.MediaType, &it.Caption, &it.Author, &tags, &posted, &it.ThumbURL, &media,
 			&sid, &target, &status, &path, &serr, &updated); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(tags), &it.Hashtags)
+		_ = json.Unmarshal([]byte(media), &it.MediaURLs)
 		if it.Hashtags == nil {
 			it.Hashtags = []string{}
 		}

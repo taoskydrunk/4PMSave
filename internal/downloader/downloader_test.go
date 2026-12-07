@@ -3,7 +3,11 @@ package downloader
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -83,4 +87,55 @@ func TestMissingTool(t *testing.T) {
 		t.Fatalf("got %+v", s)
 	}
 	t.Log(s.Error)
+}
+
+func TestDirectImages(t *testing.T) {
+	ctx := context.Background()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/gone.jpg" {
+			http.Error(w, "expired", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		w.Write([]byte("png:" + r.URL.Path))
+	}))
+	defer ts.Close()
+
+	d, err := db.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	items, _ := d.StoreSearch(ctx, "facebook", "#cat", []db.Item{
+		{Platform: "facebook", ExternalID: "1", URL: "https://fb/1", MediaType: "image", Author: "Page A", MediaURLs: []string{ts.URL + "/a.jpg", ts.URL + "/b.jpg"}},
+		{Platform: "facebook", ExternalID: "2", URL: "https://fb/2", MediaType: "image", Author: "Page B", MediaURLs: []string{ts.URL + "/gone.jpg"}},
+	})
+	dir := t.TempDir()
+	m := New(d, dir, "yt-dlp", "gallery-dl")
+	m.Run = func(ctx context.Context, name string, args ...string) ([]byte, []byte, error) {
+		t.Fatalf("external tool must not run when direct links exist: %s", name)
+		return nil, nil, nil
+	}
+	for _, it := range items {
+		s, _, _ := d.QueueSave(ctx, it.ID)
+		if err := m.process(ctx, s.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	byID := map[string]db.Item{}
+	lib, _ := d.Library(ctx, db.LibraryFilter{Status: "all"})
+	for _, it := range lib {
+		byID[it.ExternalID] = it
+	}
+	ok := byID["1"].Save
+	if ok == nil || ok.Status != db.StatusDone {
+		t.Fatalf("item 1: %+v", ok)
+	}
+	b, err := os.ReadFile(filepath.Join(ok.FilePath, "02.png"))
+	if err != nil || string(b) != "png:/b.jpg" {
+		t.Fatalf("second image: %q %v", b, err)
+	}
+	if bad := byID["2"].Save; bad == nil || bad.Status != db.StatusFailed || !strings.Contains(bad.Error, "403") {
+		t.Fatalf("item 2 should fail with 403: %+v", bad)
+	}
 }

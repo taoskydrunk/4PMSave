@@ -129,7 +129,7 @@ async function doSearch(ev) {
   const params = new URLSearchParams({ q: $("#q").value, platform: $("#platform").value, sort: $("#search-sort").value });
   if ($("#refresh").checked) params.set("refresh", "1");
   msg.className = "msg";
-  msg.textContent = "กำลังค้นหา… (ครั้งแรกอาจใช้เวลา 1–2 นาที)";
+  msg.textContent = "กำลังค้นหา… (ครั้งแรกอาจใช้เวลา 1–3 นาที)";
   const btn = $("#search-form button[type=submit]");
   btn.disabled = true;
   try {
@@ -147,7 +147,7 @@ async function doSearch(ev) {
 async function loadLibrary(ev) {
   ev && ev.preventDefault();
   const msg = $("#library-msg");
-  const params = new URLSearchParams({ hashtag: $("#hashtag").value.replace(/^#/, ""), sort: $("#library-sort").value });
+  const params = new URLSearchParams({ platform: $("#library-platform").value, hashtag: $("#hashtag").value.replace(/^#/, ""), sort: $("#library-sort").value });
   try {
     const res = await api("/api/library?" + params);
     render($("#library-grid"), res.items, true);
@@ -185,7 +185,10 @@ async function init() {
     if (e.key === "ArrowRight") $("#viewer-next").click();
   });
   const cfg = await api("/api/config");
-  for (const p of cfg.platforms.sort()) $("#platform").append(new Option(p, p));
+  for (const p of cfg.platforms.sort().reverse()) { // tiktok first
+    $("#platform").append(new Option(p, p));
+    $("#library-platform").append(new Option(p, p));
+  }
   $("#footer").textContent = `ไฟล์จะถูกบันทึกที่ ${cfg.download_dir}`;
   setInterval(poll, 2000);
 }
