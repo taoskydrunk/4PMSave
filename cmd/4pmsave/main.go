@@ -102,8 +102,18 @@ func main() {
 		syncPlatforms = append(syncPlatforms, "facebook")
 		log.Printf("Facebook sync: on, Apify")
 	}
+	switch {
+	case !cfg.InstagramEnabled:
+		log.Printf("Instagram sync: off (INSTAGRAM_ENABLED=false)")
+	case cfg.InstagramToken == "" || cfg.InstagramUserID == "":
+		log.Printf("Instagram sync: off (set INSTAGRAM_TOKEN and INSTAGRAM_USER_ID)")
+	default:
+		srcs["instagram"] = sources.NewInstagramGraph(cfg.InstagramToken, cfg.InstagramUserID, cfg.InstagramVersion)
+		syncPlatforms = append(syncPlatforms, "instagram")
+		log.Printf("Instagram sync: on, Graph API %s (hashtags only)", cfg.InstagramVersion)
+	}
 	if len(syncPlatforms) == 0 {
-		log.Printf("WARNING: no platform syncs; set TIKTOK_ENABLED=true and/or FACEBOOK_ENABLED=true in .env")
+		log.Printf("WARNING: no platform syncs; set TIKTOK_ENABLED, FACEBOOK_ENABLED or INSTAGRAM_ENABLED to true in .env")
 	}
 	thumbDir := filepath.Join(cfg.DataDir, "thumbs")
 	syncer := watch.New(store, srcs, dl, thumbDir)
@@ -113,7 +123,8 @@ func main() {
 	log.Printf("scheduler: %v", cfg.Scheduler)
 	srv := &server.Server{
 		DB:            store,
-		Platforms:     []string{"tiktok", "facebook"},
+		Platforms:     []string{"tiktok", "facebook", "instagram"},
+		HashtagOnly:   []string{"instagram"},
 		SyncPlatforms: syncPlatforms,
 		Syncer:        syncer,
 		Downloads:     dl,

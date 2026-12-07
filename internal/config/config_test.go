@@ -42,3 +42,17 @@ func TestPlatformSwitches(t *testing.T) {
 		t.Fatal("bad value must fail")
 	}
 }
+
+func TestInstagramConfig(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	c, err := Load()
+	if err != nil || c.InstagramEnabled || c.InstagramVersion != "v22.0" {
+		t.Fatalf("defaults: %+v %v", c, err)
+	}
+	t.Setenv("INSTAGRAM_ENABLED", "true")
+	t.Setenv("INSTAGRAM_TOKEN", "t")
+	t.Setenv("INSTAGRAM_USER_ID", "1")
+	if c, err = Load(); err != nil || !c.InstagramEnabled || c.InstagramToken != "t" || c.InstagramUserID != "1" {
+		t.Fatalf("set: %+v %v", c, err)
+	}
+}

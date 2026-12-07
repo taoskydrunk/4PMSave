@@ -37,7 +37,7 @@ make run            # = docker compose up -d --wait แล้ว go run ./cmd/4p
   - ถ้าเจอ captcha: ตั้ง `TIKTOK_BROWSER_HEADLESS=false` ใน `.env` รีสตาร์ทแอป แล้วกด Sync หน้าต่าง Chrome จะเปิดค้างรอให้แก้ captcha หรือ login ได้นานสุด 5 นาที แก้เสร็จระบบจะค้นต่อเอง ทำครั้งเดียวพอ เพราะ profile ที่ `~/.4pmsave/chrome-profile` จำไว้ จากนั้นกลับไปตั้งเป็น `true` ได้
   - `#hashtag` เสถียรกว่าคำค้น
   - ถ้ามี `APIFY_TOKEN` และ Chrome หาไม่เจอ จะลอง Apify ต่อ (ปิดด้วย `TIKTOK_FALLBACK_APIFY=false`)
-- **เปิดปิด sync รายแพลตฟอร์ม:** `TIKTOK_ENABLED` และ `FACEBOOK_ENABLED` ค่าเริ่มต้นเป็น `false` ทั้งคู่ ต้องตั้งเป็น `true` เองถึงจะ sync แก้ใน `.env` แล้วรีสตาร์ท แพลตฟอร์มที่ปิดจะไม่ sync และเพิ่มรายการติดตามใหม่ไม่ได้ แต่รายการเดิมกับโพสต์ที่เก็บไว้ยังค้นหาได้
+- **เปิดปิด sync รายแพลตฟอร์ม:** `TIKTOK_ENABLED`, `FACEBOOK_ENABLED` และ `INSTAGRAM_ENABLED` ค่าเริ่มต้นเป็น `false` ทั้งคู่ ต้องตั้งเป็น `true` เองถึงจะ sync แก้ใน `.env` แล้วรีสตาร์ท แพลตฟอร์มที่ปิดจะไม่ sync และเพิ่มรายการติดตามใหม่ไม่ได้ แต่รายการเดิมกับโพสต์ที่เก็บไว้ยังค้นหาได้
 - **ปิด Apify ทั้งหมด:** ตั้ง `APIFY_ENABLED=false` แล้วรีสตาร์ทแอป ระบบจะไม่เรียก Apify เลย
   - TikTok ใช้ Chrome อย่างเดียว ไม่มี fallback
   - Facebook จะไม่ sync และสร้างรายการติดตามใหม่ไม่ได้ แต่รายการเดิมยังอยู่ (รอไว้จนกว่าจะเปิดใหม่) และโพสต์ที่เก็บไว้ยังค้นหาได้
@@ -45,6 +45,23 @@ make run            # = docker compose up -d --wait แล้ว go run ./cmd/4p
 - **Facebook (ปิดอยู่โดยค่าเริ่มต้น เปิดด้วย `FACEBOOK_ENABLED=true`):** ใช้ Apify actor `scraper_one~facebook-posts-search` (ราว $2 ต่อ 1,000 โพสต์) ทุกรอบ sync เสียเครดิต จึงควรตั้ง "ครั้งละ" ให้น้อยและความถี่ให้ห่าง เปลี่ยน actor ได้ด้วย `APIFY_FACEBOOK_ACTOR` / `APIFY_FACEBOOK_INPUT`
 - **ดาวน์โหลด:** วิดีโอใช้ `yt-dlp` โพสต์รูปโหลดจากลิงก์ตรง (หรือ `gallery-dl`) ไฟล์อยู่ที่ `~/Downloads/4PMSave/<platform>/` ถ้าดาวน์โหลดเริ่มพัง ลอง `brew upgrade yt-dlp gallery-dl`
 - **ดาวน์โหลดอัตโนมัติ:** เปิดได้ทีละรายการติดตาม ระวังพื้นที่ดิสก์
+
+## Instagram (Graph API ทางการ)
+
+ฟรีและไม่เสี่ยงโดนแบน แต่มีข้อจำกัดจาก Meta:
+- ค้นได้เฉพาะ `#hashtag` คำเดียว และไม่เกิน 30 แท็กต่างกันต่อ 7 วัน ถ้าติดตามคำค้นแบบ "ทั้งหมด" ระบบจะข้าม Instagram ให้เอง
+- ได้เฉพาะโพสต์ที่ลงใน 24 ชม.ล่าสุด จึงควรตั้งความถี่ไม่เกินทุก 12 ชม. ระบบจะสะสมโพสต์ลง DB ทุกรอบ
+- ไม่ได้ชื่อเจ้าของโพสต์ และวิดีโอที่ใช้เพลงติดลิขสิทธิ์หรือ Reel ที่ปิดการดาวน์โหลดจะไม่มีลิงก์ไฟล์ ระบบจะลองโหลดผ่าน `yt-dlp` แทน ซึ่งอาจไม่สำเร็จ
+- ลิงก์ไฟล์จาก Meta หมดอายุได้ ถ้าอยากได้ไฟล์จริง ให้เปิด "ดาวน์โหลดอัตโนมัติ" ในรายการติดตาม
+
+ตั้งค่าครั้งเดียว:
+1. เปลี่ยนบัญชี Instagram เป็น **Business หรือ Creator** แล้วผูกกับเพจ Facebook
+2. ที่ [developers.facebook.com](https://developers.facebook.com/apps) สร้าง app แล้วเพิ่ม product Instagram (แบบ Facebook Login)
+3. ใน [Graph API Explorer](https://developers.facebook.com/tools/explorer/) เลือก app ของคุณ ขอสิทธิ์ `instagram_basic`, `pages_show_list` และ `pages_read_engagement` แล้วกด Generate Access Token จากนั้นแปลงเป็น long-lived token (อายุราว 60 วัน)
+4. หา Instagram user id: เรียก `me/accounts?fields=instagram_business_account` ใน Explorer แล้วใช้ค่า `instagram_business_account.id`
+5. ใส่ใน `.env`: `INSTAGRAM_ENABLED=true`, `INSTAGRAM_TOKEN=...`, `INSTAGRAM_USER_ID=...` แล้วรีสตาร์ท
+
+ถ้า sync แล้วเจอ error เรื่อง permission แปลว่า app ต้องได้สิทธิ์ "Instagram Public Content Access" ซึ่งเอกสาร Meta ระบุว่าต้องผ่าน App Review และยืนยันธุรกิจ ถ้า token หมดอายุ error จะบอกให้สร้างใหม่
 
 ## ข้อควรรู้
 
@@ -60,7 +77,7 @@ internal/config/      อ่าน .env และ environment
 internal/db/          PostgreSQL: migrations (embed), items, watches, sync runs, saves
 internal/db/dbtest/   ให้แต่ละ test มี schema ของตัวเอง
 internal/watch/       Syncer: scheduler + sync ทีละรายการ + เก็บรูปปก + auto download
-internal/sources/     adapter: TikTok ผ่าน Chrome (chromedp) หรือ Apify, Facebook ผ่าน Apify
+internal/sources/     adapter: TikTok ผ่าน Chrome (chromedp) หรือ Apify, Facebook ผ่าน Apify, Instagram ผ่าน Graph API
 internal/downloader/  job queue ที่เรียก yt-dlp / gallery-dl / โหลดรูปตรง
 internal/legacy/      นำเข้าข้อมูลจาก SQLite ของ v0.0.2
 internal/server/      JSON API และหน้าเว็บ (HTML/JS ที่ embed ไว้ใน binary)
@@ -87,8 +104,9 @@ internal/server/      JSON API และหน้าเว็บ (HTML/JS ที
 3. ~~TikTok ไม่ต้องพึ่ง Apify~~
 4. ~~ติดตาม + sync ตามเวลา + PostgreSQL~~
 5. Google Drive (Google OAuth, scope `drive.file`)
-6. Threads / Instagram (API ทางการ), X
-7. Login + ขึ้น cloud
+6. ~~Instagram (Graph API)~~
+7. Threads (API ทางการ), X
+8. Login + ขึ้น cloud
 
 ## พัฒนา
 

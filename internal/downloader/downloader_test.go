@@ -132,3 +132,27 @@ func TestDirectImages(t *testing.T) {
 		t.Fatalf("item 2 should fail with 403: %+v", bad)
 	}
 }
+
+func TestDirectVideo(t *testing.T) {
+	ctx := context.Background()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/mp4")
+		w.Write([]byte("mp4"))
+	}))
+	defer ts.Close()
+	d := dbtest.New(t)
+	ids, _, _ := d.UpsertItems(ctx, []db.Item{{Platform: "instagram", ExternalID: "9", URL: "https://www.instagram.com/reel/X/", MediaType: "video", MediaURLs: []string{ts.URL + "/v.mp4"}}})
+	m := New(d, t.TempDir(), "yt-dlp", "gallery-dl")
+	m.Run = func(ctx context.Context, name string, args ...string) ([]byte, []byte, error) {
+		t.Fatalf("yt-dlp must not run for a direct video link")
+		return nil, nil, nil
+	}
+	s, _, _ := d.QueueSave(ctx, ids[0])
+	if err := m.process(ctx, s.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := d.GetSave(ctx, s.ID)
+	if b, err := os.ReadFile(filepath.Join(got.FilePath, "01.mp4")); err != nil || string(b) != "mp4" {
+		t.Fatalf("video file: %q %v (%+v)", b, err, got)
+	}
+}
