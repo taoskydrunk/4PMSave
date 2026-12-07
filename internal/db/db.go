@@ -179,7 +179,7 @@ func (d *DB) StoreSearch(ctx context.Context, platform, query string, items []It
 
 type LibraryFilter struct {
 	Hashtag string // without '#'
-	Status  string // "" (any save), "all", "saved", "unsaved", or a save status
+	Status  string // "" (downloaded only), "all", "unsaved", or a save status
 	Sort    string // "newest" (default) or "oldest"
 }
 
@@ -191,11 +191,9 @@ func (d *DB) Library(ctx context.Context, f LibraryFilter) ([]Item, error) {
 		args = append(args, strings.TrimPrefix(f.Hashtag, "#"))
 	}
 	switch f.Status {
-	case "":
-		where = append(where, `s.id IS NOT NULL`)
-	case "all":
-	case "saved":
+	case "", "saved":
 		where = append(where, `s.status = 'done'`)
+	case "all":
 	case "unsaved":
 		where = append(where, `s.id IS NULL`)
 	default:

@@ -43,6 +43,9 @@ func TestProcessSuccessAndFailure(t *testing.T) {
 	if s.Status != db.StatusFailed || s.Error == "" {
 		t.Fatalf("want failed with error, got %+v", s)
 	}
+	if lib, _ := d.Library(ctx, db.LibraryFilter{}); len(lib) != 0 {
+		t.Fatalf("failed save must not appear in library, got %d", len(lib))
+	}
 
 	// queuing again while done/queued must not create a new job; failed may be retried
 	m.Run = func(ctx context.Context, name string, args ...string) ([]byte, []byte, error) {

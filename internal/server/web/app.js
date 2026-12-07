@@ -88,12 +88,12 @@ async function doSearch(ev) {
 async function loadLibrary(ev) {
   ev && ev.preventDefault();
   const msg = $("#library-msg");
-  const params = new URLSearchParams({ hashtag: $("#hashtag").value.replace(/^#/, ""), status: $("#status").value, sort: $("#library-sort").value });
+  const params = new URLSearchParams({ hashtag: $("#hashtag").value.replace(/^#/, ""), sort: $("#library-sort").value });
   try {
     const res = await api("/api/library?" + params);
     render($("#library-grid"), res.items);
     msg.className = "msg";
-    msg.textContent = `${res.items.length} รายการ`;
+    msg.textContent = `ดาวน์โหลดแล้ว ${res.items.length} รายการ`;
   } catch (e) {
     msg.className = "msg error";
     msg.textContent = e.message;
