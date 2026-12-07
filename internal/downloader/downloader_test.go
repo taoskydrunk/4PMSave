@@ -1,0 +1,83 @@
+package downloader
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/taoskydrunk/4pmsave/internal/db"
+)
+
+func setup(t *testing.T) (*db.DB, int64) {
+	t.Helper()
+	d, err := db.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	items, err := d.StoreSearch(context.Background(), "tiktok", "#cat", []db.Item{{Platform: "tiktok", ExternalID: "1", URL: "https://x/1", MediaType: "video", Author: "a", PostedAt: time.Now()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d, items[0].ID
+}
+
+func TestProcessSuccessAndFailure(t *testing.T) {
+	ctx := context.Background()
+	d, itemID := setup(t)
+	m := New(d, t.TempDir(), "yt-dlp", "gallery-dl")
+
+	m.Run = func(ctx context.Context, name string, args ...string) ([]byte, []byte, error) {
+		return nil, []byte("ERROR: [TikTok] 1: blocked"), errors.New("exit status 1")
+	}
+	s, queued, err := d.QueueSave(ctx, itemID)
+	if err != nil || !queued {
+		t.Fatalf("queue: %v %v", queued, err)
+	}
+	if err := m.process(ctx, s.ID); err != nil {
+		t.Fatal(err)
+	}
+	s, _ = d.GetSave(ctx, s.ID)
+	if s.Status != db.StatusFailed || s.Error == "" {
+		t.Fatalf("want failed with error, got %+v", s)
+	}
+
+	// queuing again while done/queued must not create a new job; failed may be retried
+	m.Run = func(ctx context.Context, name string, args ...string) ([]byte, []byte, error) {
+		return []byte("/tmp/out/a_1.mp4\n"), nil, nil
+	}
+	s, queued, _ = d.QueueSave(ctx, itemID)
+	if !queued {
+		t.Fatal("failed save should be re-queued")
+	}
+	if err := m.process(ctx, s.ID); err != nil {
+		t.Fatal(err)
+	}
+	s, _ = d.GetSave(ctx, s.ID)
+	if s.Status != db.StatusDone || s.FilePath != "/tmp/out/a_1.mp4" {
+		t.Fatalf("want done, got %+v", s)
+	}
+	if _, queued, _ = d.QueueSave(ctx, itemID); queued {
+		t.Fatal("done save must not be re-queued")
+	}
+
+	lib, _ := d.Library(ctx, db.LibraryFilter{Hashtag: "", Status: "saved"})
+	if len(lib) != 1 || lib[0].Save == nil || lib[0].Save.Status != db.StatusDone {
+		t.Fatalf("library saved filter: %+v", lib)
+	}
+}
+
+func TestMissingTool(t *testing.T) {
+	ctx := context.Background()
+	d, itemID := setup(t)
+	m := New(d, t.TempDir(), "definitely-not-installed-ytdlp", "gallery-dl")
+	s, _, _ := d.QueueSave(ctx, itemID)
+	m.process(ctx, s.ID)
+	s, _ = d.GetSave(ctx, s.ID)
+	if s.Status != db.StatusFailed || s.Error == "" {
+		t.Fatalf("got %+v", s)
+	}
+	t.Log(s.Error)
+}
