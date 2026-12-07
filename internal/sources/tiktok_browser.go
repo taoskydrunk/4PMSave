@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/chromedp"
 
@@ -165,6 +166,11 @@ func (t *TikTokBrowser) Search(ctx context.Context, query string, limit int) ([]
 	if _, err := chromedp.Call(bctx, network.Enable, network.EnableParams{}); err != nil {
 		return nil, fmt.Errorf("tiktok browser: %w", err)
 	}
+	if t.Headless {
+		if err := hideHeadless(bctx); err != nil {
+			return nil, fmt.Errorf("tiktok browser: %w", err)
+		}
+	}
 	solved := false
 	for {
 		blocked, err := t.load(bctx, ctx, query, limit, &mu, &items, collect, grew)
@@ -259,4 +265,39 @@ func (t *TikTokBrowser) waitUntilSolved(bctx context.Context) bool {
 			return true
 		}
 	}
+}
+
+// hideHeadless removes "HeadlessChrome" from the user agent and client hints.
+// A hidden Chrome announces itself with it, and TikTok's bot protection
+// answers that with "Access Denied" (HTTP 403).
+func hideHeadless(bctx context.Context) error {
+	type brand struct{ Brand, Version string }
+	type info struct {
+		UA       string
+		Platform string
+		Mobile   bool
+		Brands   []brand
+	}
+	in, err := chromedp.Run(bctx, chromedp.Evaluate[info](`(() => {
+		const d = navigator.userAgentData || {brands: [], platform: "", mobile: false};
+		return {UA: navigator.userAgent, Platform: d.platform, Mobile: d.mobile,
+			Brands: d.brands.map(b => ({Brand: b.brand, Version: b.version}))};
+	})()`))
+	if err != nil {
+		return err
+	}
+	meta := &emulation.UserAgentMetadata{Platform: in.Platform, Mobile: in.Mobile}
+	for _, b := range in.Brands {
+		name := b.Brand
+		if name == "HeadlessChrome" {
+			name = "Google Chrome"
+		}
+		meta.Brands = append(meta.Brands, &emulation.UserAgentBrandVersion{Brand: name, Version: b.Version})
+	}
+	_, err = chromedp.Call(bctx, emulation.SetUserAgentOverride, emulation.SetUserAgentOverrideParams{
+		UserAgent:         strings.ReplaceAll(in.UA, "HeadlessChrome", "Chrome"),
+		AcceptLanguage:    "th-TH,th;q=0.9,en-US;q=0.8,en;q=0.7",
+		UserAgentMetadata: meta,
+	})
+	return err
 }

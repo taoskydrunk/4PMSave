@@ -73,6 +73,11 @@ func chromeForTest(t *testing.T) string {
 func fakeTikTok(t *testing.T) *httptest.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/tag/cat", func(w http.ResponseWriter, r *http.Request) {
+		// like TikTok's bot protection
+		if strings.Contains(r.UserAgent(), "Headless") || strings.Contains(r.Header.Get("Sec-CH-UA"), "Headless") {
+			http.Error(w, "Access Denied", http.StatusForbidden)
+			return
+		}
 		fmt.Fprintf(w, `<!doctype html><html><body style="height:20000px">
 <script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">{"__DEFAULT_SCOPE__":{"items":[%s]}}</script>
 <script>
