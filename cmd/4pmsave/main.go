@@ -31,7 +31,7 @@ func main() {
 		log.Printf("WARNING: ADDR=%s is reachable from other devices and there is no login yet", cfg.Addr)
 	}
 	if cfg.ApifyToken == "" {
-		log.Printf("WARNING: APIFY_TOKEN is empty; search will fail until you add it to .env")
+		log.Printf("WARNING: APIFY_TOKEN is empty; Facebook search (and TikTok when TIKTOK_SOURCE=apify) will fail")
 	}
 	for _, dir := range []string{cfg.DataDir, cfg.DownloadDir} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -51,8 +51,17 @@ func main() {
 	if err := dl.Start(ctx, cfg.Workers); err != nil {
 		log.Fatal(err)
 	}
-	tiktok := sources.NewTikTokApify(cfg.ApifyToken, cfg.TikTokActor)
-	tiktok.BaseURL = cfg.ApifyBaseURL
+	tiktokApify := sources.NewTikTokApify(cfg.ApifyToken, cfg.TikTokActor)
+	tiktokApify.BaseURL = cfg.ApifyBaseURL
+	var tiktok sources.Source = tiktokApify
+	if cfg.TikTokSource == "browser" {
+		browser := sources.NewTikTokBrowser(cfg.ChromePath, filepath.Join(cfg.DataDir, "chrome-profile"), cfg.BrowserHeadless)
+		tiktok = browser
+		if cfg.TikTokFallback && cfg.ApifyToken != "" {
+			tiktok = sources.Fallback{Primary: browser, Secondary: tiktokApify}
+		}
+	}
+	log.Printf("TikTok search: %s (Apify fallback: %v)", cfg.TikTokSource, cfg.TikTokSource == "browser" && cfg.TikTokFallback && cfg.ApifyToken != "")
 	facebook := sources.NewFacebookApify(cfg.ApifyToken, cfg.FacebookActor, cfg.FacebookInput)
 	facebook.BaseURL = cfg.ApifyBaseURL
 	srv := &server.Server{

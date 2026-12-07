@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -110,7 +111,7 @@ func (m *Manager) download(ctx context.Context, it db.Item) (string, error) {
 		// an image post can hold several files, so it is saved as a folder
 		folder := filepath.Join(dir, safe(it.Author)+"_"+safe(it.ExternalID))
 		if len(it.MediaURLs) > 0 {
-			return folder, m.fetchImages(ctx, folder, it.MediaURLs)
+			return folder, m.fetchImages(ctx, folder, it.MediaURLs, referer(it.URL))
 		}
 		if _, errb, err := m.Run(ctx, m.GalleryDl, "-D", folder, it.URL); err != nil {
 			return "", toolErr("gallery-dl", err, errb)
@@ -128,7 +129,7 @@ func (m *Manager) download(ctx context.Context, it db.Item) (string, error) {
 }
 
 // fetchImages downloads direct image links (e.g. Facebook CDN) into folder.
-func (m *Manager) fetchImages(ctx context.Context, folder string, urls []string) error {
+func (m *Manager) fetchImages(ctx context.Context, folder string, urls []string, ref string) error {
 	if err := os.MkdirAll(folder, 0o755); err != nil {
 		return err
 	}
@@ -136,6 +137,11 @@ func (m *Manager) fetchImages(ctx context.Context, folder string, urls []string)
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		if err != nil {
 			return err
+		}
+		// CDNs (TikTok in particular) refuse requests that do not look like they come from the site
+		req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36")
+		if ref != "" {
+			req.Header.Set("Referer", ref)
 		}
 		resp, err := m.HTTP.Do(req)
 		if err != nil {
@@ -165,6 +171,15 @@ func (m *Manager) fetchImages(ctx context.Context, folder string, urls []string)
 		}
 	}
 	return nil
+}
+
+// referer returns the origin of a post URL, e.g. https://www.tiktok.com/.
+func referer(post string) string {
+	u, err := url.Parse(post)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host + "/"
 }
 
 func toolErr(tool string, err error, stderr []byte) error {
