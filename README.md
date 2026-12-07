@@ -36,6 +36,10 @@ make run            # = docker compose up -d --wait แล้ว go run ./cmd/4p
   - ถ้าเจอ captcha: ตั้ง `TIKTOK_BROWSER_HEADLESS=false` แล้วกด Sync จะเห็นหน้าต่าง Chrome ให้แก้ captcha หรือ login ครั้งเดียว profile ที่ `~/.4pmsave/chrome-profile` จะจำไว้
   - `#hashtag` เสถียรกว่าคำค้น
   - ถ้ามี `APIFY_TOKEN` และ Chrome หาไม่เจอ จะลอง Apify ต่อ (ปิดด้วย `TIKTOK_FALLBACK_APIFY=false`)
+- **ปิด Apify ทั้งหมด:** ตั้ง `APIFY_ENABLED=false` แล้วรีสตาร์ทแอป ระบบจะไม่เรียก Apify เลย
+  - TikTok ใช้ Chrome อย่างเดียว ไม่มี fallback
+  - Facebook จะไม่ sync และสร้างรายการติดตามใหม่ไม่ได้ แต่รายการเดิมยังอยู่ (รอไว้จนกว่าจะเปิดใหม่) และโพสต์ที่เก็บไว้ยังค้นหาได้
+  - ใช้ร่วมกับ `TIKTOK_SOURCE=apify` ไม่ได้ แอปจะไม่ยอมเริ่ม
 - **Facebook:** ใช้ Apify actor `scraper_one~facebook-posts-search` (ราว $2 ต่อ 1,000 โพสต์) ทุกรอบ sync เสียเครดิต จึงควรตั้ง "ครั้งละ" ให้น้อยและความถี่ให้ห่าง เปลี่ยน actor ได้ด้วย `APIFY_FACEBOOK_ACTOR` / `APIFY_FACEBOOK_INPUT`
 - **ดาวน์โหลด:** วิดีโอใช้ `yt-dlp` โพสต์รูปโหลดจากลิงก์ตรง (หรือ `gallery-dl`) ไฟล์อยู่ที่ `~/Downloads/4PMSave/<platform>/` ถ้าดาวน์โหลดเริ่มพัง ลอง `brew upgrade yt-dlp gallery-dl`
 - **ดาวน์โหลดอัตโนมัติ:** เปิดได้ทีละรายการติดตาม ระวังพื้นที่ดิสก์

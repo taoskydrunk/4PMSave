@@ -128,9 +128,10 @@ func (d *DB) DeleteWatch(ctx context.Context, id int64) error {
 	return err
 }
 
-// DueWatches returns enabled watches whose next run time has passed, oldest first.
-func (d *DB) DueWatches(ctx context.Context, now time.Time) ([]int64, error) {
-	rows, err := d.pool.Query(ctx, `SELECT id FROM watches WHERE enabled AND last_status <> 'running' AND next_run_at <= $1 ORDER BY next_run_at`, now)
+// DueWatches returns enabled watches on the given platforms whose next run
+// time has passed, oldest first.
+func (d *DB) DueWatches(ctx context.Context, now time.Time, platforms []string) ([]int64, error) {
+	rows, err := d.pool.Query(ctx, `SELECT id FROM watches WHERE enabled AND last_status <> 'running' AND next_run_at <= $1 AND platform = ANY($2) ORDER BY next_run_at`, now, platforms)
 	if err != nil {
 		return nil, err
 	}

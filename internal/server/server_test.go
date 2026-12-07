@@ -102,6 +102,29 @@ func TestWatchesAPIAndSearchFromDB(t *testing.T) {
 	}
 }
 
+func TestSyncPlatformSwitchedOff(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.New(t)
+	sy := &fakeSyncer{}
+	s := &Server{DB: d, Platforms: []string{"tiktok", "facebook"}, SyncPlatforms: []string{"tiktok"}, Syncer: sy, Downloads: nopEnqueuer{}}
+	h := s.Handler()
+	if rr := call(t, h, "GET", "/api/config", ""); !strings.Contains(rr.Body.String(), `"sync_platforms":["tiktok"]`) {
+		t.Fatalf("config: %s", rr.Body)
+	}
+	if rr := call(t, h, "POST", "/api/watches", `{"platform":"facebook","query":"cat"}`); rr.Code != http.StatusConflict {
+		t.Fatalf("create on off platform: %d", rr.Code)
+	}
+	// a watch made while Apify was on stays, but cannot sync
+	wt, _ := d.CreateWatch(ctx, db.Watch{Platform: "facebook", Query: "cat", IntervalMinutes: 60, MaxItems: 5, Enabled: true})
+	if rr := call(t, h, "POST", "/api/watches/"+strconv.FormatInt(wt.ID, 10)+"/sync", ""); rr.Code != http.StatusConflict || len(sy.synced) != 0 {
+		t.Fatalf("sync on off platform: %d %v", rr.Code, sy.synced)
+	}
+	// stored Facebook items are still searchable
+	if rr := call(t, h, "GET", "/api/items?platform=facebook", ""); rr.Code != 200 {
+		t.Fatalf("search: %d", rr.Code)
+	}
+}
+
 func TestThumb(t *testing.T) {
 	ctx := context.Background()
 	d := dbtest.New(t)

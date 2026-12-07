@@ -32,7 +32,9 @@ func main() {
 	if !config.IsLoopback(cfg.Addr) {
 		log.Printf("WARNING: ADDR=%s is reachable from other devices and there is no login yet", cfg.Addr)
 	}
-	if cfg.ApifyToken == "" {
+	if !cfg.ApifyEnabled {
+		log.Printf("Apify: off (APIFY_ENABLED=false); Facebook sync and the TikTok fallback are disabled")
+	} else if cfg.ApifyToken == "" {
 		log.Printf("WARNING: APIFY_TOKEN is empty; Facebook search (and TikTok when TIKTOK_SOURCE=apify) will fail")
 	}
 	for _, dir := range []string{cfg.DataDir, cfg.DownloadDir} {
@@ -70,17 +72,23 @@ func main() {
 	tiktokApify := sources.NewTikTokApify(cfg.ApifyToken, cfg.TikTokActor)
 	tiktokApify.BaseURL = cfg.ApifyBaseURL
 	var tiktok sources.Source = tiktokApify
+	useFallback := cfg.ApifyEnabled && cfg.TikTokFallback && cfg.ApifyToken != ""
 	if cfg.TikTokSource == "browser" {
 		browser := sources.NewTikTokBrowser(cfg.ChromePath, filepath.Join(cfg.DataDir, "chrome-profile"), cfg.BrowserHeadless)
 		tiktok = browser
-		if cfg.TikTokFallback && cfg.ApifyToken != "" {
+		if useFallback {
 			tiktok = sources.Fallback{Primary: browser, Secondary: tiktokApify}
 		}
 	}
-	log.Printf("TikTok search: %s (Apify fallback: %v)", cfg.TikTokSource, cfg.TikTokSource == "browser" && cfg.TikTokFallback && cfg.ApifyToken != "")
-	facebook := sources.NewFacebookApify(cfg.ApifyToken, cfg.FacebookActor, cfg.FacebookInput)
-	facebook.BaseURL = cfg.ApifyBaseURL
-	srcs := map[string]sources.Source{tiktok.Platform(): tiktok, facebook.Platform(): facebook}
+	log.Printf("TikTok search: %s (Apify fallback: %v)", cfg.TikTokSource, cfg.TikTokSource == "browser" && useFallback)
+	srcs := map[string]sources.Source{tiktok.Platform(): tiktok}
+	syncPlatforms := []string{tiktok.Platform()}
+	if cfg.ApifyEnabled {
+		facebook := sources.NewFacebookApify(cfg.ApifyToken, cfg.FacebookActor, cfg.FacebookInput)
+		facebook.BaseURL = cfg.ApifyBaseURL
+		srcs[facebook.Platform()] = facebook
+		syncPlatforms = append(syncPlatforms, facebook.Platform())
+	}
 	thumbDir := filepath.Join(cfg.DataDir, "thumbs")
 	syncer := watch.New(store, srcs, dl, thumbDir)
 	if err := syncer.Start(ctx, cfg.Scheduler); err != nil {
@@ -88,12 +96,13 @@ func main() {
 	}
 	log.Printf("scheduler: %v", cfg.Scheduler)
 	srv := &server.Server{
-		DB:          store,
-		Platforms:   []string{"tiktok", "facebook"},
-		Syncer:      syncer,
-		Downloads:   dl,
-		DownloadDir: cfg.DownloadDir,
-		ThumbDir:    thumbDir,
+		DB:            store,
+		Platforms:     []string{"tiktok", "facebook"},
+		SyncPlatforms: syncPlatforms,
+		Syncer:        syncer,
+		Downloads:     dl,
+		DownloadDir:   cfg.DownloadDir,
+		ThumbDir:      thumbDir,
 	}
 	httpSrv := &http.Server{Addr: cfg.Addr, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {

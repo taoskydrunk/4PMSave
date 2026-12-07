@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -92,7 +94,8 @@ func (s *Syncer) scheduler(ctx context.Context) {
 	t := time.NewTicker(s.Tick)
 	defer t.Stop()
 	for {
-		ids, err := s.DB.DueWatches(ctx, time.Now())
+		// watches on a switched-off platform wait, untouched, until it is back
+		ids, err := s.DB.DueWatches(ctx, time.Now(), slices.Collect(maps.Keys(s.Sources)))
 		if err != nil && ctx.Err() == nil {
 			log.Printf("scheduler: %v", err)
 		}

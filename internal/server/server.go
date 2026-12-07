@@ -31,12 +31,15 @@ type Syncer interface {
 type Enqueuer interface{ Enqueue(saveID int64) }
 
 type Server struct {
-	DB          *db.DB
-	Platforms   []string
-	Syncer      Syncer
-	Downloads   Enqueuer
-	DownloadDir string
-	ThumbDir    string
+	DB        *db.DB
+	Platforms []string // searchable: items of these may be in the DB
+	// SyncPlatforms can be watched and synced now; nil means all Platforms.
+	// A platform drops out when its scraper is switched off (APIFY_ENABLED=false).
+	SyncPlatforms []string
+	Syncer        Syncer
+	Downloads     Enqueuer
+	DownloadDir   string
+	ThumbDir      string
 }
 
 func (s *Server) Handler() http.Handler {
@@ -60,8 +63,17 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) config(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"platforms": s.Platforms, "download_dir": s.DownloadDir})
+	writeJSON(w, http.StatusOK, map[string]any{"platforms": s.Platforms, "sync_platforms": s.syncPlatforms(), "download_dir": s.DownloadDir})
 }
+
+func (s *Server) syncPlatforms() []string {
+	if s.SyncPlatforms == nil {
+		return s.Platforms
+	}
+	return s.SyncPlatforms
+}
+
+const msgSyncOff = "sync แพลตฟอร์มนี้ปิดอยู่ (APIFY_ENABLED=false)"
 
 // items searches what earlier syncs stored; it never calls a platform.
 func (s *Server) items(w http.ResponseWriter, r *http.Request) {
@@ -157,6 +169,10 @@ func (s *Server) createWatch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "ไม่รองรับแพลตฟอร์ม "+in.Platform)
 		return
 	}
+	if !slices.Contains(s.syncPlatforms(), in.Platform) {
+		writeErr(w, http.StatusConflict, msgSyncOff)
+		return
+	}
 	if in.IntervalMinutes == 0 {
 		in.IntervalMinutes = 360
 	}
@@ -237,6 +253,10 @@ func (s *Server) syncWatch(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !slices.Contains(s.syncPlatforms(), wt.Platform) {
+		writeErr(w, http.StatusConflict, msgSyncOff)
 		return
 	}
 	if s.Syncer != nil && wt.LastStatus != "running" {

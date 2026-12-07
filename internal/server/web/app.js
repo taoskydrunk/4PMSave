@@ -5,6 +5,7 @@ const STATUS = { queued: "รอคิว", downloading: "กำลังโห�
 const WSTATUS = { never: "ยังไม่เคย sync", running: "กำลัง sync…", ok: "สำเร็จ", failed: "ล้มเหลว" };
 const savePolls = new Map(); // save id -> card
 let watchTimer = null;
+let syncPlatforms = []; // platforms whose scraper is switched on
 
 async function api(path, opts) {
   const res = await fetch(path, opts);
@@ -138,6 +139,10 @@ function renderBanner(q, platform, watch) {
     text.textContent = "เลือกแพลตฟอร์มเพื่อติดตามและ sync คำนี้";
     return;
   }
+  if (!syncPlatforms.includes(platform)) {
+    text.textContent = `sync ${platform} ปิดอยู่ (APIFY_ENABLED=false) แสดงเฉพาะโพสต์ที่เคย sync ไว้`;
+    return;
+  }
   if (!watch) {
     text.textContent = `ยังไม่ได้ติดตาม “${q}” บน ${platform} จึงเห็นเฉพาะโพสต์ที่เคย sync มาจากคำอื่น`;
     const btn = document.createElement("button");
@@ -238,7 +243,9 @@ function watchRow(w) {
     ),
   );
   const syncBtn = tr.lastChild.firstChild;
-  syncBtn.disabled = w.queued || w.last_status === "running";
+  const off = !syncPlatforms.includes(w.platform);
+  syncBtn.disabled = off || w.queued || w.last_status === "running";
+  if (off) { syncBtn.title = "ปิด Apify อยู่ (APIFY_ENABLED=false)"; status.append(span("ปิด Apify อยู่ จึงไม่ sync", "bad")); }
   return tr;
 }
 
@@ -358,9 +365,11 @@ async function init() {
     if (e.key === "ArrowRight") $("#viewer-next").click();
   });
   const cfg = await api("/api/config");
+  syncPlatforms = cfg.sync_platforms || cfg.platforms;
   for (const p of cfg.platforms) {
-    for (const sel of ["#platform", "#w-platform", "#library-platform"]) $(sel).append(new Option(p, p));
+    for (const sel of ["#platform", "#library-platform"]) $(sel).append(new Option(p, p));
   }
+  for (const p of syncPlatforms) $("#w-platform").append(new Option(p, p));
   $("#footer").textContent = `ไฟล์จะถูกบันทึกที่ ${cfg.download_dir}`;
   setInterval(pollSaves, 2000);
   doSearch();

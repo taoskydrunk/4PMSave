@@ -98,9 +98,12 @@ func TestWatchLifecycle(t *testing.T) {
 	if _, err := d.FindWatch(ctx, "tiktok", "#CAT"); err != nil {
 		t.Fatal("find")
 	}
-	due, _ := d.DueWatches(ctx, time.Now())
+	due, _ := d.DueWatches(ctx, time.Now(), []string{"tiktok", "facebook"})
 	if len(due) != 1 {
 		t.Fatalf("new watch is due now: %v", due)
+	}
+	if off, _ := d.DueWatches(ctx, time.Now(), []string{"facebook"}); len(off) != 0 {
+		t.Fatalf("switched-off platform must not be due: %v", off)
 	}
 
 	run, err := d.StartRun(ctx, w.ID)
@@ -110,7 +113,7 @@ func TestWatchLifecycle(t *testing.T) {
 	if _, err := d.StartRun(ctx, w.ID); !errors.Is(err, db.ErrDuplicate) {
 		t.Fatalf("second start while running: %v", err)
 	}
-	if due, _ := d.DueWatches(ctx, time.Now()); len(due) != 0 {
+	if due, _ := d.DueWatches(ctx, time.Now(), []string{"tiktok", "facebook"}); len(due) != 0 {
 		t.Fatal("running watch is not due")
 	}
 	ids, _, _ := d.UpsertItems(ctx, []db.Item{{Platform: "tiktok", ExternalID: "1", URL: "u", MediaType: "video"}, {Platform: "tiktok", ExternalID: "2", URL: "u", MediaType: "video"}})
@@ -142,7 +145,7 @@ func TestWatchLifecycle(t *testing.T) {
 	if w, _ = d.UpdateWatch(ctx, w.ID, db.WatchUpdate{Enabled: &disabled}); w.Enabled {
 		t.Fatal("disable")
 	}
-	if due, _ := d.DueWatches(ctx, time.Now().Add(48*time.Hour)); len(due) != 0 {
+	if due, _ := d.DueWatches(ctx, time.Now().Add(48*time.Hour), []string{"tiktok", "facebook"}); len(due) != 0 {
 		t.Fatal("disabled watch is never due")
 	}
 

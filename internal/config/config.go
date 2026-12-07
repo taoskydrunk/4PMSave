@@ -15,6 +15,7 @@ type Config struct {
 	Addr            string
 	DataDir         string
 	DownloadDir     string
+	ApifyEnabled    bool // master switch for every Apify call
 	ApifyToken      string
 	TikTokActor     string
 	ApifyBaseURL    string
@@ -82,6 +83,12 @@ func Load() (Config, error) {
 	}
 	if c.TikTokSource != "browser" && c.TikTokSource != "apify" {
 		return c, fmt.Errorf("TIKTOK_SOURCE must be browser or apify")
+	}
+	if c.ApifyEnabled, err = strconv.ParseBool(env("APIFY_ENABLED", "true")); err != nil {
+		return c, fmt.Errorf("APIFY_ENABLED: %w", err)
+	}
+	if !c.ApifyEnabled && c.TikTokSource == "apify" {
+		return c, fmt.Errorf("TIKTOK_SOURCE=apify needs APIFY_ENABLED=true")
 	}
 	if c.TikTokFallback, err = strconv.ParseBool(env("TIKTOK_FALLBACK_APIFY", "true")); err != nil {
 		return c, fmt.Errorf("TIKTOK_FALLBACK_APIFY: %w", err)
