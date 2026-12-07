@@ -25,3 +25,20 @@ func TestApifySwitch(t *testing.T) {
 		t.Fatal("TIKTOK_SOURCE=apify with Apify off must fail")
 	}
 }
+
+func TestPlatformSwitches(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	c, err := Load()
+	if err != nil || c.TikTokEnabled || c.FacebookEnabled {
+		t.Fatalf("defaults: both off: %v %v %v", c.TikTokEnabled, c.FacebookEnabled, err)
+	}
+	t.Setenv("TIKTOK_ENABLED", "true")
+	t.Setenv("FACEBOOK_ENABLED", "true")
+	if c, err = Load(); err != nil || !c.TikTokEnabled || !c.FacebookEnabled {
+		t.Fatalf("switched: %v %v %v", c.TikTokEnabled, c.FacebookEnabled, err)
+	}
+	t.Setenv("FACEBOOK_ENABLED", "maybe")
+	if _, err = Load(); err == nil {
+		t.Fatal("bad value must fail")
+	}
+}

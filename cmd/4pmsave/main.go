@@ -33,8 +33,8 @@ func main() {
 		log.Printf("WARNING: ADDR=%s is reachable from other devices and there is no login yet", cfg.Addr)
 	}
 	if !cfg.ApifyEnabled {
-		log.Printf("Apify: off (APIFY_ENABLED=false); Facebook sync and the TikTok fallback are disabled")
-	} else if cfg.ApifyToken == "" {
+		log.Printf("Apify: off (APIFY_ENABLED=false); no Facebook sync and no TikTok fallback")
+	} else if cfg.ApifyToken == "" && (cfg.FacebookEnabled || cfg.TikTokSource == "apify") {
 		log.Printf("WARNING: APIFY_TOKEN is empty; Facebook search (and TikTok when TIKTOK_SOURCE=apify) will fail")
 	}
 	for _, dir := range []string{cfg.DataDir, cfg.DownloadDir} {
@@ -80,14 +80,30 @@ func main() {
 			tiktok = sources.Fallback{Primary: browser, Secondary: tiktokApify}
 		}
 	}
-	log.Printf("TikTok search: %s (Apify fallback: %v)", cfg.TikTokSource, cfg.TikTokSource == "browser" && useFallback)
-	srcs := map[string]sources.Source{tiktok.Platform(): tiktok}
-	syncPlatforms := []string{tiktok.Platform()}
-	if cfg.ApifyEnabled {
+	// a switched-off platform keeps its watches and posts; it just never syncs
+	srcs := map[string]sources.Source{}
+	syncPlatforms := []string{}
+	if cfg.TikTokEnabled {
+		srcs["tiktok"] = tiktok
+		syncPlatforms = append(syncPlatforms, "tiktok")
+		log.Printf("TikTok sync: on, %s (Apify fallback: %v)", cfg.TikTokSource, cfg.TikTokSource == "browser" && useFallback)
+	} else {
+		log.Printf("TikTok sync: off (TIKTOK_ENABLED=false)")
+	}
+	switch {
+	case !cfg.FacebookEnabled:
+		log.Printf("Facebook sync: off (FACEBOOK_ENABLED=false)")
+	case !cfg.ApifyEnabled:
+		log.Printf("Facebook sync: off (it needs Apify, and APIFY_ENABLED=false)")
+	default:
 		facebook := sources.NewFacebookApify(cfg.ApifyToken, cfg.FacebookActor, cfg.FacebookInput)
 		facebook.BaseURL = cfg.ApifyBaseURL
-		srcs[facebook.Platform()] = facebook
-		syncPlatforms = append(syncPlatforms, facebook.Platform())
+		srcs["facebook"] = facebook
+		syncPlatforms = append(syncPlatforms, "facebook")
+		log.Printf("Facebook sync: on, Apify")
+	}
+	if len(syncPlatforms) == 0 {
+		log.Printf("WARNING: no platform syncs; set TIKTOK_ENABLED=true and/or FACEBOOK_ENABLED=true in .env")
 	}
 	thumbDir := filepath.Join(cfg.DataDir, "thumbs")
 	syncer := watch.New(store, srcs, dl, thumbDir)

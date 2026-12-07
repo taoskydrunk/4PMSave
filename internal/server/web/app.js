@@ -167,7 +167,7 @@ function renderBanner(q, platform, watch, watches) {
     return;
   }
   if (!syncPlatforms.includes(platform)) {
-    text.textContent = `sync ${platform} ปิดอยู่ (APIFY_ENABLED=false) แสดงเฉพาะโพสต์ที่เคย sync ไว้`;
+    text.textContent = `sync ${platform} ปิดอยู่ แสดงเฉพาะโพสต์ที่เคย sync ไว้`;
     return;
   }
   if (!watch) {
@@ -261,7 +261,7 @@ function platformStatus(w) {
   box.append(head);
   if (w.last_run_at) box.append(span(ago(w.last_run_at), "sub"));
   if (w.last_status === "failed" && w.last_error) box.append(span(w.last_error, "bad"));
-  if (!canSync(w)) box.append(span("ปิด Apify อยู่ จึงไม่ sync", "bad"));
+  if (!canSync(w)) box.append(span("ปิด sync อยู่ (ตั้งใน .env)", "bad"));
   return box;
 }
 
@@ -347,6 +347,11 @@ function chosenPlatforms() {
 
 function renderPlatformChecks() {
   const box = $("#w-platforms");
+  $("#watch-form button[type=submit]").disabled = !syncPlatforms.length;
+  if (!syncPlatforms.length) {
+    box.replaceChildren(span("ยังไม่ได้เปิด sync แพลตฟอร์มไหน: ตั้ง TIKTOK_ENABLED=true ใน .env แล้วรีสตาร์ท", "bad"));
+    return;
+  }
   const all = document.createElement("label");
   all.className = "check";
   const allBox = document.createElement("input");

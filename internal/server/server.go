@@ -34,7 +34,7 @@ type Server struct {
 	DB        *db.DB
 	Platforms []string // searchable: items of these may be in the DB
 	// SyncPlatforms can be watched and synced now; nil means all Platforms.
-	// A platform drops out when its scraper is switched off (APIFY_ENABLED=false).
+	// A platform drops out when switched off (TIKTOK_ENABLED, FACEBOOK_ENABLED, APIFY_ENABLED).
 	SyncPlatforms []string
 	Syncer        Syncer
 	Downloads     Enqueuer
@@ -73,7 +73,7 @@ func (s *Server) syncPlatforms() []string {
 	return s.SyncPlatforms
 }
 
-const msgSyncOff = "sync แพลตฟอร์มนี้ปิดอยู่ (APIFY_ENABLED=false)"
+const msgSyncOff = "sync แพลตฟอร์มนี้ปิดอยู่ (ดู TIKTOK_ENABLED / FACEBOOK_ENABLED ใน .env)"
 
 // items searches what earlier syncs stored; it never calls a platform.
 func (s *Server) items(w http.ResponseWriter, r *http.Request) {
