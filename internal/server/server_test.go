@@ -102,6 +102,38 @@ func TestWatchesAPIAndSearchFromDB(t *testing.T) {
 	}
 }
 
+func TestWatchAllPlatforms(t *testing.T) {
+	d := dbtest.New(t)
+	sy := &fakeSyncer{}
+	s := &Server{DB: d, Platforms: []string{"tiktok", "facebook"}, Syncer: sy, Downloads: nopEnqueuer{}}
+	h := s.Handler()
+
+	// facebook already followed: only tiktok is added, facebook keeps its settings
+	if rr := call(t, h, "POST", "/api/watches", `{"platform":"facebook","query":"#cat","interval_minutes":720}`); rr.Code != http.StatusCreated {
+		t.Fatalf("single: %d %s", rr.Code, rr.Body)
+	}
+	rr := call(t, h, "POST", "/api/watches", `{"query":"#Cat","sync_now":true}`)
+	var res struct{ Watches []db.Watch }
+	json.Unmarshal(rr.Body.Bytes(), &res)
+	if rr.Code != http.StatusCreated || len(res.Watches) != 1 || res.Watches[0].Platform != "tiktok" || len(sy.synced) != 1 {
+		t.Fatalf("all: %d %s", rr.Code, rr.Body)
+	}
+	if rr := call(t, h, "POST", "/api/watches", `{"platforms":["tiktok","facebook"],"query":"#cat"}`); rr.Code != http.StatusConflict {
+		t.Fatalf("all followed already: %d", rr.Code)
+	}
+	if rr := call(t, h, "POST", "/api/watches", `{"platforms":["tiktok","x"],"query":"#dog"}`); rr.Code != http.StatusBadRequest {
+		t.Fatalf("unknown platform: %d", rr.Code)
+	}
+
+	// searching all platforms lists the watches of the query
+	rr = call(t, h, "GET", "/api/items?q=%23CAT", "")
+	res.Watches = nil
+	json.Unmarshal(rr.Body.Bytes(), &res)
+	if len(res.Watches) != 2 || res.Watches[0].Platform != "facebook" || res.Watches[0].IntervalMinutes != 720 {
+		t.Fatalf("items watches: %s", rr.Body)
+	}
+}
+
 func TestSyncPlatformSwitchedOff(t *testing.T) {
 	ctx := context.Background()
 	d := dbtest.New(t)

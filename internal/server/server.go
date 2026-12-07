@@ -95,6 +95,18 @@ func (s *Server) items(w http.ResponseWriter, r *http.Request) {
 		if wt, err := s.DB.FindWatch(r.Context(), f.Platform, query); err == nil {
 			resp["watch"] = s.withQueued(wt)
 		}
+	} else if query != "" {
+		// all platforms: which of them follow this query
+		ws, err := s.DB.FindWatches(r.Context(), query)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		out := make([]watchJSON, len(ws))
+		for i, wt := range ws {
+			out[i] = s.withQueued(wt)
+		}
+		resp["watches"] = out
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -148,13 +160,16 @@ func (s *Server) listWatches(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) createWatch(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Platform        string `json:"platform"`
-		Query           string `json:"query"`
-		IntervalMinutes int    `json:"interval_minutes"`
-		MaxItems        int    `json:"max_items"`
-		Enabled         *bool  `json:"enabled"`
-		AutoDownload    bool   `json:"auto_download"`
-		SyncNow         bool   `json:"sync_now"`
+		Platform string `json:"platform"`
+		// Platforms follows the query on several platforms at once; an empty
+		// list (and no platform) means every platform that can sync.
+		Platforms       []string `json:"platforms"`
+		Query           string   `json:"query"`
+		IntervalMinutes int      `json:"interval_minutes"`
+		MaxItems        int      `json:"max_items"`
+		Enabled         *bool    `json:"enabled"`
+		AutoDownload    bool     `json:"auto_download"`
+		SyncNow         bool     `json:"sync_now"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid JSON")
@@ -165,13 +180,22 @@ func (s *Server) createWatch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "กรุณาใส่คำค้นหรือ #hashtag")
 		return
 	}
-	if !slices.Contains(s.Platforms, in.Platform) {
-		writeErr(w, http.StatusBadRequest, "ไม่รองรับแพลตฟอร์ม "+in.Platform)
-		return
+	multi := in.Platform == ""
+	platforms := in.Platforms
+	if !multi {
+		platforms = []string{in.Platform}
+	} else if len(platforms) == 0 {
+		platforms = s.syncPlatforms()
 	}
-	if !slices.Contains(s.syncPlatforms(), in.Platform) {
-		writeErr(w, http.StatusConflict, msgSyncOff)
-		return
+	for _, p := range platforms {
+		if !slices.Contains(s.Platforms, p) {
+			writeErr(w, http.StatusBadRequest, "ไม่รองรับแพลตฟอร์ม "+p)
+			return
+		}
+		if !slices.Contains(s.syncPlatforms(), p) {
+			writeErr(w, http.StatusConflict, msgSyncOff+": "+p)
+			return
+		}
 	}
 	if in.IntervalMinutes == 0 {
 		in.IntervalMinutes = 360
@@ -184,20 +208,31 @@ func (s *Server) createWatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	enabled := in.Enabled == nil || *in.Enabled
-	wt, err := s.DB.CreateWatch(r.Context(), db.Watch{Platform: in.Platform, Query: in.Query, IntervalMinutes: in.IntervalMinutes,
-		MaxItems: in.MaxItems, Enabled: enabled, AutoDownload: in.AutoDownload})
-	if errors.Is(err, db.ErrDuplicate) {
+	created := []watchJSON{}
+	for _, p := range platforms {
+		wt, err := s.DB.CreateWatch(r.Context(), db.Watch{Platform: p, Query: in.Query, IntervalMinutes: in.IntervalMinutes,
+			MaxItems: in.MaxItems, Enabled: enabled, AutoDownload: in.AutoDownload})
+		if errors.Is(err, db.ErrDuplicate) {
+			continue // already followed there: keep its own settings
+		}
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if in.SyncNow && s.Syncer != nil {
+			s.Syncer.SyncNow(wt.ID)
+		}
+		created = append(created, s.withQueued(wt))
+	}
+	if len(created) == 0 {
 		writeErr(w, http.StatusConflict, "ติดตามคำนี้อยู่แล้ว")
 		return
 	}
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+	if !multi {
+		writeJSON(w, http.StatusCreated, created[0])
 		return
 	}
-	if in.SyncNow && s.Syncer != nil {
-		s.Syncer.SyncNow(wt.ID)
-	}
-	writeJSON(w, http.StatusCreated, s.withQueued(wt))
+	writeJSON(w, http.StatusCreated, map[string]any{"watches": created})
 }
 
 func (s *Server) updateWatch(w http.ResponseWriter, r *http.Request) {

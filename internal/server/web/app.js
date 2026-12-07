@@ -120,14 +120,41 @@ async function doSearch(ev) {
     render($("#search-grid"), res.items);
     msg.className = "msg";
     msg.textContent = `${res.items.length} รายการ`;
-    renderBanner(q, platform, res.watch);
+    renderBanner(q, platform, res.watch, res.watches);
   } catch (e) {
     msg.className = "msg error";
     msg.textContent = e.message;
   }
 }
 
-function renderBanner(q, platform, watch) {
+// search on all platforms: follow on every platform at once, or sync them all
+function renderAllBanner(b, text, q, watches) {
+  const missing = syncPlatforms.filter((p) => !watches.some((w) => w.platform === p));
+  const running = watches.some(busy);
+  const parts = watches.map((w) => `${w.platform} ${w.last_run_at ? ago(w.last_run_at) : "ยังไม่เคย sync"}`);
+  text.textContent = running ? `กำลัง sync “${q}”… (อาจใช้ 1–3 นาที)`
+    : watches.length ? `ติดตามอยู่ · ${parts.join(" · ")}` : `ยังไม่ได้ติดตาม “${q}” จึงเห็นเฉพาะโพสต์ที่เคย sync มาจากคำอื่น`;
+  if (running) { b._poll = setTimeout(doSearch, 3000); return; }
+  if (missing.length) {
+    const btn = document.createElement("button");
+    btn.textContent = watches.length ? `ติดตามเพิ่มบน ${missing.join(", ")}` : "ติดตามทุกแพลตฟอร์ม + sync ตอนนี้";
+    btn.onclick = async () => {
+      btn.disabled = true;
+      try { await post("/api/watches", { platforms: missing, query: q, sync_now: true }); doSearch(); }
+      catch (e) { text.textContent = e.message; btn.disabled = false; }
+    };
+    b.append(btn);
+  }
+  const syncable = watches.filter(canSync);
+  if (syncable.length) {
+    const btn = document.createElement("button");
+    btn.textContent = "Sync ตอนนี้";
+    btn.onclick = async () => { btn.disabled = true; await Promise.all(syncable.map((w) => post(`/api/watches/${w.id}/sync`))); doSearch(); };
+    b.append(btn);
+  }
+}
+
+function renderBanner(q, platform, watch, watches) {
   const b = $("#watch-banner");
   clearTimeout(b._poll);
   if (!q) { b.hidden = true; return; }
@@ -136,7 +163,7 @@ function renderBanner(q, platform, watch) {
   const text = document.createElement("span");
   b.append(text);
   if (!platform) {
-    text.textContent = "เลือกแพลตฟอร์มเพื่อติดตามและ sync คำนี้";
+    renderAllBanner(b, text, q, watches || []);
     return;
   }
   if (!syncPlatforms.includes(platform)) {
@@ -179,7 +206,7 @@ async function loadWatches() {
   let res;
   try { res = await api("/api/watches"); } catch (e) { msg.className = "msg error"; msg.textContent = e.message; return; }
   const tbody = $("#watch-table tbody");
-  tbody.replaceChildren(...res.watches.map(watchRow));
+  tbody.replaceChildren(...groupWatches(res.watches).map(watchRow));
   msg.className = "msg";
   msg.textContent = res.watches.length ? "" : "ยังไม่มีรายการติดตาม เพิ่ม #hashtag หรือคำค้นด้านบน";
   clearTimeout(watchTimer);
@@ -212,60 +239,144 @@ function toggle(checked, onchange) {
   return i;
 }
 
-function watchRow(w) {
-  const tr = document.createElement("tr");
-  const patch = async (data) => { await post(`/api/watches/${w.id}`, data, "PATCH"); loadWatches(); };
+// one row per query: the watches of the same query on each platform together
+function groupWatches(watches) {
+  const groups = new Map();
+  for (const w of watches) {
+    const k = w.query.toLowerCase();
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(w);
+  }
+  return [...groups.values()];
+}
+
+const busy = (w) => w.queued || w.last_status === "running";
+const canSync = (w) => syncPlatforms.includes(w.platform);
+
+function platformStatus(w) {
   const st = w.queued && w.last_status !== "running" ? "queued" : w.last_status;
-  const status = cell(span(st === "queued" ? "รอคิว sync" : WSTATUS[st] || st, "st-" + st));
-  if (w.last_run_at) status.append(span(ago(w.last_run_at), "sub"));
-  if (w.last_status === "failed" && w.last_error) status.append(span(w.last_error, "bad"));
+  const box = document.createElement("div");
+  box.className = "pstat" + (w.enabled ? "" : " off");
+  const head = span(`${w.platform} · ${st === "queued" ? "รอคิว sync" : WSTATUS[st] || st}`, "st-" + st);
+  box.append(head);
+  if (w.last_run_at) box.append(span(ago(w.last_run_at), "sub"));
+  if (w.last_status === "failed" && w.last_error) box.append(span(w.last_error, "bad"));
+  if (!canSync(w)) box.append(span("ปิด Apify อยู่ จึงไม่ sync", "bad"));
+  return box;
+}
+
+function same(ws, key) {
+  return ws.every((w) => w[key] === ws[0][key]);
+}
+
+function watchRow(ws) {
+  const tr = document.createElement("tr");
+  const query = ws[0].query;
+  const patchAll = async (data) => {
+    await Promise.all(ws.map((w) => post(`/api/watches/${w.id}`, data, "PATCH")));
+    loadWatches();
+  };
 
   const interval = document.createElement("select");
   for (const [v, t] of [[60, "1 ชม."], [180, "3 ชม."], [360, "6 ชม."], [720, "12 ชม."], [1440, "วันละครั้ง"]]) interval.append(new Option(t, v));
-  if (![...interval.options].some((o) => +o.value === w.interval_minutes)) interval.append(new Option(every(w.interval_minutes), w.interval_minutes));
-  interval.value = w.interval_minutes;
-  interval.onchange = () => patch({ interval_minutes: +interval.value });
+  for (const w of ws) if (![...interval.options].some((o) => +o.value === w.interval_minutes)) interval.append(new Option(every(w.interval_minutes), w.interval_minutes));
+  if (same(ws, "interval_minutes")) interval.value = ws[0].interval_minutes;
+  else { interval.prepend(new Option("ต่างกัน", "")); interval.value = ""; }
+  interval.onchange = () => interval.value && patchAll({ interval_minutes: +interval.value });
 
-  const view = button(w.query, () => { $("#platform").value = w.platform; $("#q").value = w.query; show("search"); doSearch(); }, "link");
+  const statuses = cell(...ws.map(platformStatus));
+  // platforms not followed yet for this query: one click adds them with the same settings
+  const missing = syncPlatforms.filter((p) => !ws.some((w) => w.platform === p));
+  for (const p of missing) {
+    statuses.append(button(`+ ${p}`, async (e) => {
+      e.target.disabled = true;
+      await post("/api/watches", { platforms: [p], query, interval_minutes: ws[0].interval_minutes, max_items: ws[0].max_items, auto_download: ws[0].auto_download, sync_now: true });
+      loadWatches();
+    }, "small"));
+  }
+
+  const next = ws.filter((w) => w.enabled).map((w) => w.next_run_at).sort()[0];
+  const view = button(query, () => { $("#platform").value = ""; $("#q").value = query; show("search"); doSearch(); }, "link");
+  const items = ws.reduce((n, w) => n + w.item_count, 0);
+  const fresh = ws.reduce((n, w) => n + w.new_count, 0);
+  const mixed = (key) => (same(ws, key) ? "" : " (บางแพลตฟอร์ม)");
+  const syncable = ws.filter(canSync);
+
+  const syncBtn = button("Sync", async (e) => {
+    e.target.disabled = true;
+    await Promise.all(syncable.filter((w) => !busy(w)).map((w) => post(`/api/watches/${w.id}/sync`)));
+    loadWatches();
+  });
+  syncBtn.disabled = !syncable.some((w) => !busy(w));
   tr.append(
-    cell(w.platform),
-    cell(view, span(`ครั้งละ ${w.max_items} โพสต์`, "sub")),
+    cell(view, span(`ครั้งละ ${ws[0].max_items} โพสต์${mixed("max_items")}`, "sub")),
+    statuses,
     cell(interval),
-    cell(span(`${w.item_count}`), w.new_count ? span(`ใหม่ ${w.new_count}`, "sub") : ""),
-    status,
-    cell(w.enabled ? span(until(w.next_run_at), "sub") : span("ปิดอยู่", "sub")),
-    cell(toggle(w.auto_download, (v) => patch({ auto_download: v }))),
-    cell(toggle(w.enabled, (v) => patch({ enabled: v }))),
+    cell(span(`${items}`), fresh ? span(`ใหม่ ${fresh}`, "sub") : ""),
+    cell(span(next ? until(next) : "ปิดอยู่", "sub")),
+    cell(toggle(ws.some((w) => w.auto_download), (v) => patchAll({ auto_download: v })), span(mixed("auto_download"), "sub")),
+    cell(toggle(ws.some((w) => w.enabled), (v) => patchAll({ enabled: v })), span(mixed("enabled"), "sub")),
     cell(
-      button("Sync", async (e) => { e.target.disabled = true; await post(`/api/watches/${w.id}/sync`); loadWatches(); }),
-      button("ประวัติ", () => showRuns(w)),
-      button("ลบ", async () => { if (confirm(`เลิกติดตาม ${w.query}? (โพสต์ที่เก็บไว้ยังอยู่)`)) { await api(`/api/watches/${w.id}`, { method: "DELETE" }); loadWatches(); } }),
+      syncBtn,
+      button("ประวัติ", () => showRuns(ws)),
+      button("ลบ", async () => {
+        if (!confirm(`เลิกติดตาม ${query} ทุกแพลตฟอร์ม? (โพสต์ที่เก็บไว้ยังอยู่)`)) return;
+        await Promise.all(ws.map((w) => api(`/api/watches/${w.id}`, { method: "DELETE" })));
+        loadWatches();
+      }),
     ),
   );
-  const syncBtn = tr.lastChild.firstChild;
-  const off = !syncPlatforms.includes(w.platform);
-  syncBtn.disabled = off || w.queued || w.last_status === "running";
-  if (off) { syncBtn.title = "ปิด Apify อยู่ (APIFY_ENABLED=false)"; status.append(span("ปิด Apify อยู่ จึงไม่ sync", "bad")); }
   return tr;
 }
 
-async function showRuns(w) {
-  const res = await api(`/api/watches/${w.id}/runs`);
-  $("#runs-title").textContent = `ประวัติ sync: ${w.platform} ${w.query}`;
-  $("#runs-body").replaceChildren(...res.runs.map((r) => {
+async function showRuns(ws) {
+  const all = await Promise.all(ws.map(async (w) => (await api(`/api/watches/${w.id}/runs`)).runs.map((r) => ({ ...r, platform: w.platform }))));
+  const runs = all.flat().sort((a, b) => b.started_at.localeCompare(a.started_at)).slice(0, 30);
+  $("#runs-title").textContent = `ประวัติ sync: ${ws[0].query}`;
+  $("#runs-body").replaceChildren(...runs.map((r) => {
     const tr = document.createElement("tr");
-    tr.append(cell(fmtDate(r.started_at)), cell(span(WSTATUS[r.status] || r.status, "st-" + r.status)), cell(String(r.found)), cell(String(r.new_count)), cell(span(r.error || "", "bad")));
+    tr.append(cell(fmtDate(r.started_at)), cell(r.platform), cell(span(WSTATUS[r.status] || r.status, "st-" + r.status)), cell(String(r.found)), cell(String(r.new_count)), cell(span(r.error || "", "bad")));
     return tr;
   }));
   $("#runs-dialog").showModal();
 }
 
+function chosenPlatforms() {
+  return [...document.querySelectorAll("#w-platforms input[data-platform]:checked")].map((i) => i.dataset.platform);
+}
+
+function renderPlatformChecks() {
+  const box = $("#w-platforms");
+  const all = document.createElement("label");
+  all.className = "check";
+  const allBox = document.createElement("input");
+  allBox.type = "checkbox";
+  allBox.checked = true;
+  all.append(allBox, "ทั้งหมด");
+  box.replaceChildren(all);
+  const boxes = syncPlatforms.map((p) => {
+    const l = document.createElement("label");
+    l.className = "check";
+    const i = document.createElement("input");
+    i.type = "checkbox";
+    i.checked = true;
+    i.dataset.platform = p;
+    l.append(i, p);
+    box.append(l);
+    return i;
+  });
+  allBox.onchange = () => boxes.forEach((b) => (b.checked = allBox.checked));
+  boxes.forEach((b) => (b.onchange = () => (allBox.checked = boxes.every((x) => x.checked))));
+}
+
 async function addWatch(ev) {
   ev.preventDefault();
   const msg = $("#watch-msg");
+  const platforms = chosenPlatforms();
+  if (!platforms.length) { msg.className = "msg error"; msg.textContent = "เลือกอย่างน้อย 1 แพลตฟอร์ม"; return; }
   try {
     await post("/api/watches", {
-      platform: $("#w-platform").value, query: $("#w-query").value,
+      platforms, query: $("#w-query").value,
       interval_minutes: +$("#w-interval").value, max_items: +$("#w-max").value,
       auto_download: $("#w-auto").checked, sync_now: true,
     });
@@ -369,7 +480,7 @@ async function init() {
   for (const p of cfg.platforms) {
     for (const sel of ["#platform", "#library-platform"]) $(sel).append(new Option(p, p));
   }
-  for (const p of syncPlatforms) $("#w-platform").append(new Option(p, p));
+  renderPlatformChecks();
   $("#footer").textContent = `ไฟล์จะถูกบันทึกที่ ${cfg.download_dir}`;
   setInterval(pollSaves, 2000);
   doSearch();

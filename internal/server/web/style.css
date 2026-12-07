@@ -63,3 +63,7 @@ td button { cursor:pointer; padding:4px 10px; margin:0 4px 4px 0; }
 .link { background:none; border:none; color:var(--accent); padding:0; cursor:pointer; text-align:left; }
 dialog { background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:12px; min-width:560px; }
 dialog::backdrop { background:#000a; }
+.checks { display:flex; gap:10px; align-items:center; }
+.pstat { margin-bottom:6px; }
+.pstat.off { opacity:.5; }
+button.small { font-size:12px; padding:2px 8px; margin:2px 4px 0 0; }
