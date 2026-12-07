@@ -33,7 +33,7 @@ make run            # = docker compose up -d --wait แล้ว go run ./cmd/4p
 - **ย้ายข้อมูลจาก v0.0.2 (SQLite):** `make import-sqlite` ครั้งเดียว รันซ้ำได้ไม่ซ้ำข้อมูล
 - **TikTok (`TIKTOK_SOURCE=browser`, ค่าเริ่มต้น):** เปิด Chrome แบบซ่อนหน้าต่างแล้วอ่านข้อมูลจาก tiktok.com เอง ฟรีและไม่ต้องใช้ token
   - ต้องใช้ IP บ้าน ถ้ารันบน cloud จะโดนบล็อก
-  - ถ้าเจอ captcha: ตั้ง `TIKTOK_BROWSER_HEADLESS=false` แล้วกด Sync จะเห็นหน้าต่าง Chrome ให้แก้ captcha หรือ login ครั้งเดียว profile ที่ `~/.4pmsave/chrome-profile` จะจำไว้
+  - ถ้าเจอ captcha: ตั้ง `TIKTOK_BROWSER_HEADLESS=false` ใน `.env` รีสตาร์ทแอป แล้วกด Sync หน้าต่าง Chrome จะเปิดค้างรอให้แก้ captcha หรือ login ได้นานสุด 5 นาที แก้เสร็จระบบจะค้นต่อเอง ทำครั้งเดียวพอ เพราะ profile ที่ `~/.4pmsave/chrome-profile` จำไว้ จากนั้นกลับไปตั้งเป็น `true` ได้
   - `#hashtag` เสถียรกว่าคำค้น
   - ถ้ามี `APIFY_TOKEN` และ Chrome หาไม่เจอ จะลอง Apify ต่อ (ปิดด้วย `TIKTOK_FALLBACK_APIFY=false`)
 - **ปิด Apify ทั้งหมด:** ตั้ง `APIFY_ENABLED=false` แล้วรีสตาร์ทแอป ระบบจะไม่เรียก Apify เลย
