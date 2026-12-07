@@ -9,3 +9,19 @@ func TestIsLoopback(t *testing.T) {
 		}
 	}
 }
+
+func TestApifySwitch(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	c, err := Load()
+	if err != nil || !c.ApifyEnabled {
+		t.Fatalf("default on: %v %v", c.ApifyEnabled, err)
+	}
+	t.Setenv("APIFY_ENABLED", "false")
+	if c, err = Load(); err != nil || c.ApifyEnabled {
+		t.Fatalf("off: %v %v", c.ApifyEnabled, err)
+	}
+	t.Setenv("TIKTOK_SOURCE", "apify")
+	if _, err = Load(); err == nil {
+		t.Fatal("TIKTOK_SOURCE=apify with Apify off must fail")
+	}
+}

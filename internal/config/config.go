@@ -9,13 +9,13 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 )
 
 type Config struct {
 	Addr            string
 	DataDir         string
 	DownloadDir     string
+	ApifyEnabled    bool // master switch for every Apify call
 	ApifyToken      string
 	TikTokActor     string
 	ApifyBaseURL    string
@@ -25,8 +25,8 @@ type Config struct {
 	ChromePath      string
 	BrowserHeadless bool
 	FacebookInput   string
-	SearchCacheTTL  time.Duration
-	SearchLimit     int
+	DatabaseURL     string
+	Scheduler       bool // sync due watches automatically
 	Workers         int
 	YtDlpPath       string
 	GalleryDlPath   string
@@ -68,6 +68,7 @@ func Load() (Config, error) {
 	}
 	c := Config{
 		Addr:          env("ADDR", "127.0.0.1:8080"),
+		DatabaseURL:   env("DATABASE_URL", "postgres://fourpm:fourpm@127.0.0.1:5432/fourpm?sslmode=disable"),
 		DataDir:       env("DATA_DIR", filepath.Join(home, ".4pmsave")),
 		DownloadDir:   env("DOWNLOAD_DIR", filepath.Join(home, "Downloads", "4PMSave")),
 		ApifyToken:    os.Getenv("APIFY_TOKEN"),
@@ -83,17 +84,20 @@ func Load() (Config, error) {
 	if c.TikTokSource != "browser" && c.TikTokSource != "apify" {
 		return c, fmt.Errorf("TIKTOK_SOURCE must be browser or apify")
 	}
+	if c.ApifyEnabled, err = strconv.ParseBool(env("APIFY_ENABLED", "true")); err != nil {
+		return c, fmt.Errorf("APIFY_ENABLED: %w", err)
+	}
+	if !c.ApifyEnabled && c.TikTokSource == "apify" {
+		return c, fmt.Errorf("TIKTOK_SOURCE=apify needs APIFY_ENABLED=true")
+	}
 	if c.TikTokFallback, err = strconv.ParseBool(env("TIKTOK_FALLBACK_APIFY", "true")); err != nil {
 		return c, fmt.Errorf("TIKTOK_FALLBACK_APIFY: %w", err)
 	}
 	if c.BrowserHeadless, err = strconv.ParseBool(env("TIKTOK_BROWSER_HEADLESS", "true")); err != nil {
 		return c, fmt.Errorf("TIKTOK_BROWSER_HEADLESS: %w", err)
 	}
-	if c.SearchCacheTTL, err = time.ParseDuration(env("SEARCH_CACHE_TTL", "6h")); err != nil {
-		return c, fmt.Errorf("SEARCH_CACHE_TTL: %w", err)
-	}
-	if c.SearchLimit, err = strconv.Atoi(env("SEARCH_LIMIT", "30")); err != nil {
-		return c, fmt.Errorf("SEARCH_LIMIT: %w", err)
+	if c.Scheduler, err = strconv.ParseBool(env("SCHEDULER", "true")); err != nil {
+		return c, fmt.Errorf("SCHEDULER: %w", err)
 	}
 	if c.Workers, err = strconv.Atoi(env("WORKERS", "2")); err != nil || c.Workers < 1 {
 		return c, fmt.Errorf("WORKERS must be a positive integer")

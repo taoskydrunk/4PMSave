@@ -11,29 +11,53 @@
   <h1>4PMSave</h1>
   <nav>
     <button class="tab active" data-view="search">ค้นหา</button>
+    <button class="tab" data-view="watches">ติดตาม</button>
     <button class="tab" data-view="library">คลังที่บันทึก</button>
   </nav>
 </header>
 
 <section id="search-view">
   <form id="search-form">
-    <select id="platform"></select>
-    <input id="q" placeholder="คำค้น หรือ #hashtag" autocomplete="off" required>
+    <select id="platform"><option value="">ทุกแพลตฟอร์ม</option></select>
+    <input id="q" placeholder="#hashtag หรือคำค้น (ค้นจากข้อมูลที่ sync ไว้)" autocomplete="off">
     <select id="search-sort">
       <option value="newest">ใหม่สุดก่อน</option>
       <option value="oldest">เก่าสุดก่อน</option>
     </select>
-    <label class="check"><input type="checkbox" id="refresh"> ไม่ใช้ cache</label>
+    <label class="check"><input type="checkbox" id="only-new"> เฉพาะที่เจอใหม่ (24 ชม.)</label>
     <button type="submit">ค้นหา</button>
   </form>
+  <div id="watch-banner" class="banner" hidden></div>
   <p id="search-msg" class="msg"></p>
   <div id="search-grid" class="grid"></div>
+</section>
+
+<section id="watches-view" hidden>
+  <form id="watch-form">
+    <select id="w-platform"></select>
+    <input id="w-query" placeholder="#hashtag หรือคำค้นที่จะติดตาม" autocomplete="off" required>
+    <label>ทุก <select id="w-interval">
+      <option value="60">1 ชม.</option>
+      <option value="180">3 ชม.</option>
+      <option value="360" selected>6 ชม.</option>
+      <option value="720">12 ชม.</option>
+      <option value="1440">วันละครั้ง</option>
+    </select></label>
+    <label>ครั้งละ <input id="w-max" type="number" min="1" max="500" value="30"> โพสต์</label>
+    <label class="check"><input type="checkbox" id="w-auto"> ดาวน์โหลดอัตโนมัติ</label>
+    <button type="submit">ติดตาม + sync เลย</button>
+  </form>
+  <p id="watch-msg" class="msg"></p>
+  <table id="watch-table">
+    <thead><tr><th>แพลตฟอร์ม</th><th>ติดตาม</th><th>ความถี่</th><th>โพสต์</th><th>สถานะ</th><th>Sync ถัดไป</th><th>โหลดอัตโนมัติ</th><th>เปิดใช้</th><th></th></tr></thead>
+    <tbody></tbody>
+  </table>
 </section>
 
 <section id="library-view" hidden>
   <form id="library-form">
     <select id="library-platform"><option value="">ทุกแพลตฟอร์ม</option></select>
-    <input id="hashtag" placeholder="#hashtag" autocomplete="off">
+    <input id="hashtag" placeholder="#hashtag หรือคำค้น" autocomplete="off">
     <select id="library-sort">
       <option value="newest">ใหม่สุดก่อน</option>
       <option value="oldest">เก่าสุดก่อน</option>
@@ -56,9 +80,15 @@
   </div>
 </div>
 
+<dialog id="runs-dialog">
+  <h3 id="runs-title"></h3>
+  <table><thead><tr><th>เริ่ม</th><th>สถานะ</th><th>เจอ</th><th>ใหม่</th><th>error</th></tr></thead><tbody id="runs-body"></tbody></table>
+  <form method="dialog"><button>ปิด</button></form>
+</dialog>
+
 <template id="card-tpl">
   <article class="card">
-    <a class="thumb" target="_blank" rel="noopener noreferrer"><img loading="lazy" referrerpolicy="no-referrer" alt=""><span class="type"></span></a>
+    <a class="thumb" target="_blank" rel="noopener noreferrer"><img loading="lazy" referrerpolicy="no-referrer" alt=""><span class="type"></span><span class="new" hidden>ใหม่</span></a>
     <div class="body">
       <div class="meta"><span class="author"></span><time></time></div>
       <p class="caption"></p>
