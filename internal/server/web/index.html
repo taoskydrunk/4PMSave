@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>4PMSave</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>4PMSave</h1>
+  <nav>
+    <button class="tab active" data-view="search">ค้นหา</button>
+    <button class="tab" data-view="library">คลังที่บันทึก</button>
+  </nav>
+</header>
+
+<section id="search-view">
+  <form id="search-form">
+    <select id="platform"></select>
+    <input id="q" placeholder="คำค้น หรือ #hashtag" autocomplete="off" required>
+    <select id="search-sort">
+      <option value="newest">ใหม่สุดก่อน</option>
+      <option value="oldest">เก่าสุดก่อน</option>
+    </select>
+    <label class="check"><input type="checkbox" id="refresh"> ไม่ใช้ cache</label>
+    <button type="submit">ค้นหา</button>
+  </form>
+  <p id="search-msg" class="msg"></p>
+  <div id="search-grid" class="grid"></div>
+</section>
+
+<section id="library-view" hidden>
+  <form id="library-form">
+    <select id="library-platform"><option value="">ทุกแพลตฟอร์ม</option></select>
+    <input id="hashtag" placeholder="#hashtag" autocomplete="off">
+    <select id="library-sort">
+      <option value="newest">ใหม่สุดก่อน</option>
+      <option value="oldest">เก่าสุดก่อน</option>
+    </select>
+    <button type="submit">กรอง</button>
+  </form>
+  <p id="library-msg" class="msg"></p>
+  <div id="library-grid" class="grid"></div>
+</section>
+
+<footer id="footer"></footer>
+
+<div id="viewer" hidden>
+  <div class="viewer-box">
+    <button id="viewer-close" aria-label="ปิด">✕</button>
+    <button id="viewer-prev" aria-label="ก่อนหน้า">‹</button>
+    <div id="viewer-stage"></div>
+    <button id="viewer-next" aria-label="ถัดไป">›</button>
+    <p id="viewer-info"></p>
+  </div>
+</div>
+
+<template id="card-tpl">
+  <article class="card">
+    <a class="thumb" target="_blank" rel="noopener noreferrer"><img loading="lazy" referrerpolicy="no-referrer" alt=""><span class="type"></span></a>
+    <div class="body">
+      <div class="meta"><span class="author"></span><time></time></div>
+      <p class="caption"></p>
+      <div class="tags"></div>
+      <div class="actions"><span class="badge"></span><button class="save">บันทึกลงเครื่อง</button></div>
+      <p class="err"></p>
+    </div>
+  </article>
+</template>
+<script src="app.js"></script>
+</body>
+</html>
