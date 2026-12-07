@@ -7,7 +7,9 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"log"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,11 +36,12 @@ type Manager struct {
 	GalleryDl string
 	Timeout   time.Duration
 	Run       Runner
+	HTTP      *http.Client
 	jobs      chan int64
 }
 
 func New(d *db.DB, dir, ytdlp, gallerydl string) *Manager {
-	return &Manager{DB: d, Dir: dir, YtDlp: ytdlp, GalleryDl: gallerydl, Timeout: 15 * time.Minute, Run: execRunner, jobs: make(chan int64, 1024)}
+	return &Manager{DB: d, Dir: dir, YtDlp: ytdlp, GalleryDl: gallerydl, Timeout: 15 * time.Minute, Run: execRunner, HTTP: &http.Client{Timeout: 2 * time.Minute}, jobs: make(chan int64, 1024)}
 }
 
 // Start launches n workers and re-queues jobs left over from a previous run.
@@ -104,12 +107,15 @@ func (m *Manager) download(ctx context.Context, it db.Item) (string, error) {
 	defer cancel()
 
 	if it.MediaType == "image" {
-		out, errb, err := m.Run(ctx, m.GalleryDl, "-D", filepath.Join(dir, safe(it.Author)+"_"+it.ExternalID), it.URL)
-		if err != nil {
+		// an image post can hold several files, so it is saved as a folder
+		folder := filepath.Join(dir, safe(it.Author)+"_"+safe(it.ExternalID))
+		if len(it.MediaURLs) > 0 {
+			return folder, m.fetchImages(ctx, folder, it.MediaURLs)
+		}
+		if _, errb, err := m.Run(ctx, m.GalleryDl, "-D", folder, it.URL); err != nil {
 			return "", toolErr("gallery-dl", err, errb)
 		}
-		_ = out
-		return filepath.Join(dir, safe(it.Author)+"_"+it.ExternalID), nil // folder: an image post can hold several files
+		return folder, nil
 	}
 
 	tmpl := filepath.Join(dir, "%(uploader|unknown)s_%(id)s.%(ext)s")
@@ -119,6 +125,46 @@ func (m *Manager) download(ctx context.Context, it db.Item) (string, error) {
 		return "", toolErr("yt-dlp", err, errb)
 	}
 	return lastPath(out, dir), nil
+}
+
+// fetchImages downloads direct image links (e.g. Facebook CDN) into folder.
+func (m *Manager) fetchImages(ctx context.Context, folder string, urls []string) error {
+	if err := os.MkdirAll(folder, 0o755); err != nil {
+		return err
+	}
+	for i, u := range urls {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return err
+		}
+		resp, err := m.HTTP.Do(req)
+		if err != nil {
+			return fmt.Errorf("image %d: %w", i+1, err)
+		}
+		ext := ".jpg"
+		switch resp.Header.Get("Content-Type") {
+		case "image/png":
+			ext = ".png"
+		case "image/webp":
+			ext = ".webp"
+		}
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			return fmt.Errorf("image %d: HTTP %d (link may have expired, search again)", i+1, resp.StatusCode)
+		}
+		f, err := os.Create(filepath.Join(folder, fmt.Sprintf("%02d%s", i+1, ext)))
+		if err == nil {
+			_, err = io.Copy(f, io.LimitReader(resp.Body, 100<<20))
+			if cerr := f.Close(); err == nil {
+				err = cerr
+			}
+		}
+		resp.Body.Close()
+		if err != nil {
+			return fmt.Errorf("image %d: %w", i+1, err)
+		}
+	}
+	return nil
 }
 
 func toolErr(tool string, err error, stderr []byte) error {
@@ -157,6 +203,9 @@ func lastPath(out []byte, fallback string) string {
 func safe(s string) string {
 	if s == "" {
 		return "unknown"
+	}
+	if r := []rune(s); len(r) > 60 {
+		s = string(r[:60])
 	}
 	return strings.Map(func(r rune) rune {
 		if r == '/' || r == '\\' || r == ':' || r < 32 {

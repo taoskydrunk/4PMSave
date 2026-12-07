@@ -1,43 +1,28 @@
 package sources
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
-	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
 	"github.com/taoskydrunk/4pmsave/internal/db"
 )
 
-const apifyBase = "https://api.apify.com/v2"
-
-// ErrNoToken means APIFY_TOKEN is not configured.
-var ErrNoToken = errors.New("APIFY_TOKEN is not set: add it to .env")
-
 // TikTokApify searches TikTok through an Apify actor (default clockworks~tiktok-scraper).
 type TikTokApify struct {
-	Token   string
-	Actor   string
-	BaseURL string
-	Client  *http.Client
+	Apify
+	Actor string
 }
 
 func NewTikTokApify(token, actor string) *TikTokApify {
-	return &TikTokApify{Token: token, Actor: actor, BaseURL: apifyBase, Client: &http.Client{Timeout: 5 * time.Minute}}
+	return &TikTokApify{Apify: NewApify(token), Actor: actor}
 }
 
 func (t *TikTokApify) Platform() string { return "tiktok" }
 
 func (t *TikTokApify) Search(ctx context.Context, query string, limit int) ([]db.Item, error) {
-	if t.Token == "" {
-		return nil, ErrNoToken
-	}
 	query = strings.TrimSpace(query)
 	input := map[string]any{
 		"resultsPerPage":                limit,
@@ -51,25 +36,9 @@ func (t *TikTokApify) Search(ctx context.Context, query string, limit int) ([]db
 	} else {
 		input["searchQueries"] = []string{query}
 	}
-	body, _ := json.Marshal(input)
-	endpoint := fmt.Sprintf("%s/acts/%s/run-sync-get-dataset-items?format=json&limit=%d", t.BaseURL, url.PathEscape(t.Actor), limit)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	raw, err := t.Run(ctx, t.Actor, input, limit)
 	if err != nil {
 		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+t.Token)
-	resp, err := t.Client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("apify: %w", err)
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 50<<20))
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("apify: HTTP %d: %s", resp.StatusCode, truncate(string(raw), 300))
 	}
 	return parseTikTokItems(raw)
 }
@@ -129,11 +98,4 @@ func parseTikTokItems(raw []byte) ([]db.Item, error) {
 		items = append(items, it)
 	}
 	return items, nil
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "…"
 }

@@ -19,6 +19,8 @@ type Config struct {
 	ApifyToken     string
 	TikTokActor    string
 	ApifyBaseURL   string
+	FacebookActor  string
+	FacebookInput  string
 	SearchCacheTTL time.Duration
 	SearchLimit    int
 	Workers        int
@@ -67,6 +69,8 @@ func Load() (Config, error) {
 		ApifyToken:    os.Getenv("APIFY_TOKEN"),
 		TikTokActor:   env("APIFY_TIKTOK_ACTOR", "clockworks~tiktok-scraper"),
 		ApifyBaseURL:  env("APIFY_BASE_URL", "https://api.apify.com/v2"),
+		FacebookActor: env("APIFY_FACEBOOK_ACTOR", "scraper_one~facebook-posts-search"),
+		FacebookInput: os.Getenv("APIFY_FACEBOOK_INPUT"),
 		YtDlpPath:     env("YTDLP_PATH", "yt-dlp"),
 		GalleryDlPath: env("GALLERYDL_PATH", "gallery-dl"),
 	}

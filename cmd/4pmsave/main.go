@@ -53,9 +53,11 @@ func main() {
 	}
 	tiktok := sources.NewTikTokApify(cfg.ApifyToken, cfg.TikTokActor)
 	tiktok.BaseURL = cfg.ApifyBaseURL
+	facebook := sources.NewFacebookApify(cfg.ApifyToken, cfg.FacebookActor, cfg.FacebookInput)
+	facebook.BaseURL = cfg.ApifyBaseURL
 	srv := &server.Server{
 		DB:          store,
-		Sources:     map[string]sources.Source{tiktok.Platform(): tiktok},
+		Sources:     map[string]sources.Source{tiktok.Platform(): tiktok, facebook.Platform(): facebook},
 		Downloads:   dl,
 		CacheTTL:    cfg.SearchCacheTTL,
 		SearchLimit: cfg.SearchLimit,

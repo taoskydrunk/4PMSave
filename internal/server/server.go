@@ -111,7 +111,7 @@ func sortItems(items []db.Item, r *http.Request) []db.Item {
 
 func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	items, err := s.DB.Library(r.Context(), db.LibraryFilter{Hashtag: q.Get("hashtag"), Status: q.Get("status"), Sort: q.Get("sort")})
+	items, err := s.DB.Library(r.Context(), db.LibraryFilter{Platform: q.Get("platform"), Hashtag: q.Get("hashtag"), Status: q.Get("status"), Sort: q.Get("sort")})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
