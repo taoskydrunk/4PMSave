@@ -73,6 +73,11 @@ func chromeForTest(t *testing.T) string {
 func fakeTikTok(t *testing.T) *httptest.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/tag/cat", func(w http.ResponseWriter, r *http.Request) {
+		// like TikTok's bot protection
+		if strings.Contains(r.UserAgent(), "Headless") || strings.Contains(r.Header.Get("Sec-CH-UA"), "Headless") {
+			http.Error(w, "Access Denied", http.StatusForbidden)
+			return
+		}
 		fmt.Fprintf(w, `<!doctype html><html><body style="height:20000px">
 <script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">{"__DEFAULT_SCOPE__":{"items":[%s]}}</script>
 <script>
@@ -95,6 +100,15 @@ window.addEventListener("scroll", async () => {
 	})
 	mux.HandleFunc("/tag/blocked", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `<!doctype html><div id="captcha-verify-container">verify</div>`)
+	})
+	// a captcha that "someone" solves after 2s; the solved session then gets posts
+	mux.HandleFunc("/tag/solve", func(w http.ResponseWriter, r *http.Request) {
+		if c, _ := r.Cookie("solved"); c != nil {
+			fmt.Fprintf(w, `<!doctype html><script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">{"__DEFAULT_SCOPE__":{"items":[%s]}}</script>`, webPost("200", 1764000000, false))
+			return
+		}
+		fmt.Fprint(w, `<!doctype html><div id="captcha-verify-container">verify</div>
+<script>setTimeout(() => { document.cookie = "solved=1; path=/"; document.getElementById("captcha-verify-container").remove(); }, 2000)</script>`)
 	})
 	return httptest.NewServer(mux)
 }
@@ -126,6 +140,17 @@ func TestTikTokBrowserAgainstFakeSite(t *testing.T) {
 	_, err = b.Search(context.Background(), "#blocked", 5)
 	if err == nil || !strings.Contains(err.Error(), "captcha") {
 		t.Fatalf("want captcha error, got %v", err)
+	}
+
+	// with someone at the window, the search waits for the captcha and retries
+	b.WaitForHuman = 20 * time.Second
+	items, err = b.Search(context.Background(), "#solve", 5)
+	if err != nil || len(items) != 1 || items[0].ExternalID != "200" {
+		t.Fatalf("after solving: %v %v", items, err)
+	}
+	b.WaitForHuman = 3 * time.Second
+	if _, err = b.Search(context.Background(), "#blocked", 5); err == nil || !strings.Contains(err.Error(), "not solved") {
+		t.Fatalf("want not-solved error, got %v", err)
 	}
 }
 
