@@ -284,6 +284,20 @@ function watchRow(ws) {
   else { interval.prepend(new Option("ต่างกัน", "")); interval.value = ""; }
   interval.onchange = () => interval.value && patchAll({ interval_minutes: +interval.value });
 
+  // posts per sync: Instagram pages 50 at a time, so more than 30 costs a few more API calls
+  const maxItems = document.createElement("input");
+  Object.assign(maxItems, { type: "number", min: 1, max: 500, className: "max-items", title: "จำนวนโพสต์ต่อรอบ (1–500)" });
+  maxItems.value = same(ws, "max_items") ? ws[0].max_items : "";
+  if (!same(ws, "max_items")) maxItems.placeholder = "ต่างกัน";
+  maxItems.onchange = () => {
+    const n = +maxItems.value;
+    if (Number.isInteger(n) && n >= 1 && n <= 500) patchAll({ max_items: n });
+    else maxItems.value = ws[0].max_items;
+  };
+  const maxLabel = document.createElement("label");
+  maxLabel.className = "sub";
+  maxLabel.append("ครั้งละ ", maxItems, " โพสต์");
+
   const statuses = cell(...ws.map(platformStatus));
   // platforms not followed yet for this query: one click adds them with the same settings
   const missing = syncPlatforms.filter((p) => !ws.some((w) => w.platform === p));
@@ -309,7 +323,7 @@ function watchRow(ws) {
   });
   syncBtn.disabled = !syncable.some((w) => !busy(w));
   tr.append(
-    cell(view, span(`ครั้งละ ${ws[0].max_items} โพสต์${mixed("max_items")}`, "sub")),
+    cell(view, maxLabel),
     statuses,
     cell(interval),
     cell(span(`${items}`), fresh ? span(`ใหม่ ${fresh}`, "sub") : ""),

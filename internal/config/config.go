@@ -19,25 +19,27 @@ type Config struct {
 	TikTokEnabled   bool // sync TikTok at all
 	FacebookEnabled bool // sync Facebook at all
 	// Instagram through Meta's Graph API (Hashtag Search)
-	InstagramEnabled bool
-	InstagramToken   string
-	InstagramUserID  string
-	InstagramVersion string
-	ApifyToken       string
-	TikTokActor      string
-	ApifyBaseURL     string
-	FacebookActor    string
-	TikTokSource     string // browser or apify
-	TikTokFallback   bool   // use Apify when the browser finds nothing
-	ChromePath       string
-	BrowserHeadless  bool
-	FacebookInput    string
-	DatabaseURL      string
-	Scheduler        bool // sync due watches automatically
-	Workers          int
-	YtDlpPath        string
-	GalleryDlPath    string
-	FFmpegPath       string
+	InstagramEnabled  bool
+	InstagramToken    string
+	InstagramUserID   string
+	InstagramVersion  string
+	InstagramMedia    string // recent, top or both
+	InstagramMaxPages int    // API calls per hashtag feed per sync
+	ApifyToken        string
+	TikTokActor       string
+	ApifyBaseURL      string
+	FacebookActor     string
+	TikTokSource      string // browser or apify
+	TikTokFallback    bool   // use Apify when the browser finds nothing
+	ChromePath        string
+	BrowserHeadless   bool
+	FacebookInput     string
+	DatabaseURL       string
+	Scheduler         bool // sync due watches automatically
+	Workers           int
+	YtDlpPath         string
+	GalleryDlPath     string
+	FFmpegPath        string
 }
 
 // LoadDotEnv sets variables from path that are not already set in the environment.
@@ -105,6 +107,13 @@ func Load() (Config, error) {
 	c.InstagramToken = os.Getenv("INSTAGRAM_TOKEN")
 	c.InstagramUserID = os.Getenv("INSTAGRAM_USER_ID")
 	c.InstagramVersion = env("INSTAGRAM_GRAPH_VERSION", "v22.0")
+	c.InstagramMedia = env("INSTAGRAM_MEDIA", "recent")
+	if c.InstagramMedia != "recent" && c.InstagramMedia != "top" && c.InstagramMedia != "both" {
+		return c, fmt.Errorf("INSTAGRAM_MEDIA must be recent, top or both")
+	}
+	if c.InstagramMaxPages, err = strconv.Atoi(env("INSTAGRAM_MAX_PAGES", "10")); err != nil || c.InstagramMaxPages < 1 || c.InstagramMaxPages > 50 {
+		return c, fmt.Errorf("INSTAGRAM_MAX_PAGES must be 1-50")
+	}
 	if c.ApifyEnabled, err = strconv.ParseBool(env("APIFY_ENABLED", "true")); err != nil {
 		return c, fmt.Errorf("APIFY_ENABLED: %w", err)
 	}

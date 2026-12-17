@@ -46,7 +46,7 @@ func TestPlatformSwitches(t *testing.T) {
 func TestInstagramConfig(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	c, err := Load()
-	if err != nil || c.InstagramEnabled || c.InstagramVersion != "v22.0" {
+	if err != nil || c.InstagramEnabled || c.InstagramVersion != "v22.0" || c.InstagramMedia != "recent" || c.InstagramMaxPages != 10 {
 		t.Fatalf("defaults: %+v %v", c, err)
 	}
 	t.Setenv("INSTAGRAM_ENABLED", "true")
@@ -54,5 +54,18 @@ func TestInstagramConfig(t *testing.T) {
 	t.Setenv("INSTAGRAM_USER_ID", "1")
 	if c, err = Load(); err != nil || !c.InstagramEnabled || c.InstagramToken != "t" || c.InstagramUserID != "1" {
 		t.Fatalf("set: %+v %v", c, err)
+	}
+	t.Setenv("INSTAGRAM_MEDIA", "both")
+	t.Setenv("INSTAGRAM_MAX_PAGES", "3")
+	if c, err = Load(); err != nil || c.InstagramMedia != "both" || c.InstagramMaxPages != 3 {
+		t.Fatalf("media/pages: %+v %v", c, err)
+	}
+	for k, v := range map[string]string{"INSTAGRAM_MEDIA": "popular", "INSTAGRAM_MAX_PAGES": "0"} {
+		t.Run(k, func(t *testing.T) {
+			t.Setenv(k, v)
+			if _, err := Load(); err == nil {
+				t.Errorf("%s=%s must fail", k, v)
+			}
+		})
 	}
 }

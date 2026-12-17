@@ -44,6 +44,13 @@ func fakeGraph(t *testing.T, lookups *int) *httptest.Server {
 			{"id":"5","media_type":"IMAGE","media_url":"https://cdn/5.jpg","permalink":"https://www.instagram.com/p/E/","timestamp":"2026-12-07T06:00:00+0000"}
 		]}`)
 	})
+	mux.HandleFunc("/v22.0/17841/top_media", func(w http.ResponseWriter, r *http.Request) {
+		// post 1 is also in recent_media: it must be kept once
+		fmt.Fprint(w, `{"data":[
+			{"id":"1","media_type":"IMAGE","media_url":"https://cdn/1.jpg","permalink":"https://www.instagram.com/p/A/","timestamp":"2026-12-07T10:00:00+0000"},
+			{"id":"9","media_type":"IMAGE","media_url":"https://cdn/9.jpg","permalink":"https://www.instagram.com/p/Z/","timestamp":"2025-01-01T00:00:00+0000"}
+		]}`)
+	})
 	return httptest.NewServer(mux)
 }
 
@@ -103,5 +110,33 @@ func TestInstagramGraphErrors(t *testing.T) {
 	_, err := g.Search(context.Background(), "#cat", 5)
 	if err == nil || !strings.Contains(err.Error(), "make a new INSTAGRAM_TOKEN") {
 		t.Fatalf("expired token: %v", err)
+	}
+}
+
+func TestInstagramGraphEdgesAndPages(t *testing.T) {
+	lookups := 0
+	ts := fakeGraph(t, &lookups)
+	defer ts.Close()
+	g := NewInstagramGraph("tok", "42", "v22.0")
+	g.BaseURL = ts.URL + "/v22.0"
+
+	g.MaxPages = 1 // the first page has 3 posts: the second page must not be fetched
+	if items, err := g.Search(context.Background(), "#cat", 100); err != nil || len(items) != 3 {
+		t.Fatalf("max pages: %d %v", len(items), err)
+	}
+
+	g.MaxPages = 10
+	g.Edges, _ = InstagramEdges("top")
+	if items, err := g.Search(context.Background(), "#cat", 100); err != nil || len(items) != 2 || items[1].ExternalID != "9" {
+		t.Fatalf("top: %+v %v", items, err)
+	}
+
+	g.Edges, _ = InstagramEdges("both")
+	items, err := g.Search(context.Background(), "#cat", 100)
+	if err != nil || len(items) != 6 { // 5 recent + 1 new top post
+		t.Fatalf("both: %d %v", len(items), err)
+	}
+	if _, err := InstagramEdges("popular"); err == nil {
+		t.Error("bad mode")
 	}
 }
