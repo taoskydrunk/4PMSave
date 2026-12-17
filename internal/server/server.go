@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/taoskydrunk/4pmsave/internal/db"
 )
@@ -53,6 +54,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/saves/{id}", s.getSave)
 	mux.HandleFunc("GET /api/saves/{id}/files", s.listFiles)
 	mux.HandleFunc("GET /api/saves/{id}/files/{n}", s.serveFile)
+	mux.HandleFunc("POST /api/items/{id}/labels", s.addItemLabel)
+	mux.HandleFunc("DELETE /api/items/{id}/labels/{label}", s.removeItemLabel)
+	mux.HandleFunc("GET /api/labels", s.listLabels)
+	mux.HandleFunc("POST /api/labels", s.createLabel)
+	mux.HandleFunc("PATCH /api/labels/{id}", s.renameLabel)
+	mux.HandleFunc("DELETE /api/labels/{id}", s.deleteLabel)
+	mux.HandleFunc("GET /api/authors", s.authors)
 	mux.HandleFunc("GET /api/watches", s.listWatches)
 	mux.HandleFunc("POST /api/watches", s.createWatch)
 	mux.HandleFunc("PATCH /api/watches/{id}", s.updateWatch)
@@ -84,7 +92,26 @@ func (s *Server) items(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	f := db.ItemFilter{
 		Query: q.Get("q"), Platform: q.Get("platform"), WatchID: watchID, Status: q.Get("status"),
-		OnlyNew: q.Get("new") == "1", Sort: q.Get("sort"), Limit: limit,
+		OnlyNew: q.Get("new") == "1", Sort: q.Get("sort"), Limit: limit, Author: q.Get("author"),
+	}
+	var err error
+	if f.From, err = parseDay(q.Get("from"), 0); err != nil {
+		writeErr(w, http.StatusBadRequest, "วันที่เริ่มไม่ถูกต้อง (ใช้ YYYY-MM-DD)")
+		return
+	}
+	if f.To, err = parseDay(q.Get("to"), 1); err != nil { // "to" includes the whole day
+		writeErr(w, http.StatusBadRequest, "วันที่สิ้นสุดไม่ถูกต้อง (ใช้ YYYY-MM-DD)")
+		return
+	}
+	switch l := q.Get("label"); l {
+	case "":
+	case "none":
+		f.NoLabel = true
+	default:
+		if f.LabelID, err = strconv.ParseInt(l, 10, 64); err != nil {
+			writeErr(w, http.StatusBadRequest, "bad label")
+			return
+		}
 	}
 	items, err := s.DB.Items(r.Context(), f)
 	if err != nil {
@@ -478,4 +505,16 @@ func kind(name string) string {
 func isHashtag(q string) bool {
 	tag := strings.TrimPrefix(strings.TrimSpace(q), "#")
 	return tag != "" && !strings.ContainsAny(tag, " \t#")
+}
+
+// parseDay reads YYYY-MM-DD as local midnight, plus addDays; "" gives the zero time.
+func parseDay(v string, addDays int) (time.Time, error) {
+	if v == "" {
+		return time.Time{}, nil
+	}
+	t, err := time.ParseInLocation(time.DateOnly, v, time.Local)
+	if err != nil {
+		return t, err
+	}
+	return t.AddDate(0, 0, addDays), nil
 }

@@ -91,6 +91,11 @@ internal/server/      JSON API และหน้าเว็บ (HTML/JS ที
 | Method | Path | หน้าที่ |
 |---|---|---|
 | GET | `/api/items?q=%23cat&platform=tiktok&watch=1&status=saved&new=1&sort=oldest` | ค้นจากฐานข้อมูล (บอกด้วยว่าคำนี้ติดตามอยู่หรือไม่) |
+| | `&author=alice&from=2026-12-01&to=2026-12-31&label=3` | กรองผู้โพสต์ (ตรงตัว ไม่สนตัวพิมพ์), ช่วงวันที่โพสต์ (รวมวันสุดท้าย, เวลาเครื่อง), ป้าย (`label=none` = ยังไม่มีป้าย) |
+| POST / DELETE | `/api/items/{id}/labels` (`{"name"}`), `/api/items/{id}/labels/{label}` | ติดป้าย (สร้างป้ายใหม่ให้ถ้ายังไม่มี) / เอาป้ายออก |
+| GET / POST | `/api/labels` | ป้ายทั้งหมดพร้อมจำนวนคลิป / สร้างป้าย |
+| PATCH / DELETE | `/api/labels/{id}` | เปลี่ยนชื่อ / ลบป้าย (คลิปและไฟล์ยังอยู่) |
+| GET | `/api/authors?platform=&saved=1` | ชื่อผู้โพสต์สำหรับช่องกรอง |
 | GET | `/api/items/{id}/thumb` | รูปปก (ไฟล์ในเครื่อง หรือ redirect ไปลิงก์เดิม) |
 | POST | `/api/items/{id}/save` | สั่งบันทึกลงเครื่อง |
 | GET | `/api/saves/{id}` | สถานะการบันทึก |

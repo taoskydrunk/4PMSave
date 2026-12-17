@@ -26,6 +26,12 @@
     </select>
     <label class="check"><input type="checkbox" id="only-new"> เฉพาะที่เจอใหม่ (24 ชม.)</label>
     <button type="submit">ค้นหา</button>
+    <div class="filters">
+      <input id="author" class="author-input" list="author-list" placeholder="@ผู้โพสต์" autocomplete="off">
+      <label>โพสต์ตั้งแต่ <input type="date" id="from"></label>
+      <label>ถึง <input type="date" id="to"></label>
+      <button type="button" class="clear-filters">ล้างตัวกรอง</button>
+    </div>
   </form>
   <div id="watch-banner" class="banner" hidden></div>
   <p id="search-msg" class="msg"></p>
@@ -62,11 +68,26 @@
       <option value="newest">ใหม่สุดก่อน</option>
       <option value="oldest">เก่าสุดก่อน</option>
     </select>
+    <select id="library-label" title="ป้าย"><option value="">ทุกป้าย</option><option value="none">ยังไม่มีป้าย</option></select>
     <button type="submit">กรอง</button>
+    <span id="label-tools" hidden>
+      <button type="button" id="label-rename" class="small">เปลี่ยนชื่อป้าย</button>
+      <button type="button" id="label-delete" class="small">ลบป้าย</button>
+    </span>
+    <div class="filters">
+      <input id="library-author" class="author-input" list="library-author-list" placeholder="@ผู้โพสต์" autocomplete="off">
+      <label>โพสต์ตั้งแต่ <input type="date" id="library-from"></label>
+      <label>ถึง <input type="date" id="library-to"></label>
+      <button type="button" class="clear-filters">ล้างตัวกรอง</button>
+    </div>
   </form>
   <p id="library-msg" class="msg"></p>
   <div id="library-grid" class="grid"></div>
 </section>
+
+<datalist id="author-list"></datalist>
+<datalist id="library-author-list"></datalist>
+<datalist id="label-list"></datalist>
 
 <footer id="footer"></footer>
 
@@ -93,6 +114,7 @@
       <div class="meta"><span class="author"></span><time></time></div>
       <p class="caption"></p>
       <div class="tags"></div>
+      <div class="labels"></div>
       <div class="actions"><span class="badge"></span><button class="save">บันทึกลงเครื่อง</button></div>
       <p class="err"></p>
     </div>

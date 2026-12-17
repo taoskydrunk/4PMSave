@@ -81,7 +81,17 @@ function renderCard(item, local) {
     a.href = item.url;
     if (item.has_thumb || item.thumb_url) img.src = `/api/items/${item.id}/thumb`; else img.remove();
   }
-  card.querySelector(".author").textContent = item.author ? "@" + item.author : "";
+  const author = card.querySelector(".author");
+  if (item.author) {
+    author.textContent = "@" + item.author;
+    author.className = "author link";
+    author.title = "ดูเฉพาะโพสต์ของ @" + item.author;
+    author.onclick = () => {
+      if (local) { $("#library-author").value = item.author; loadLibrary(); }
+      else { $("#author").value = item.author; doSearch(); }
+    };
+  }
+  renderLabels(card, item, local);
   const t = card.querySelector("time");
   t.textContent = fmtDate(item.posted_at);
   t.dateTime = item.posted_at || "";
@@ -102,6 +112,75 @@ function renderCard(item, local) {
   return card;
 }
 
+// labels: chips on every card; the library can add and remove them
+function renderLabels(card, item, editable) {
+  const box = card.querySelector(".labels");
+  const update = async (req) => {
+    try {
+      Object.assign(item, await req);
+      renderLabels(card, item, editable);
+      loadLabels();
+    } catch (e) { card.querySelector(".err").textContent = e.message; }
+  };
+  box.replaceChildren(...item.labels.map((l) => {
+    const chip = document.createElement("button");
+    chip.className = "chip";
+    chip.title = "ดูคลิปที่มีป้ายนี้";
+    chip.textContent = l.name;
+    chip.onclick = () => { $("#library-label").value = l.id; show("library"); };
+    if (editable) {
+      const x = document.createElement("span");
+      x.className = "x";
+      x.textContent = "✕";
+      x.title = "เอาป้ายออก";
+      x.onclick = (e) => { e.stopPropagation(); update(api(`/api/items/${item.id}/labels/${l.id}`, { method: "DELETE" })); };
+      chip.append(x);
+    }
+    return chip;
+  }));
+  if (!editable) return;
+  const add = document.createElement("input");
+  add.className = "label-add";
+  add.placeholder = "+ ป้าย";
+  add.setAttribute("list", "label-list");
+  add.onkeydown = (e) => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    const name = add.value.trim();
+    if (name) update(post(`/api/items/${item.id}/labels`, { name }));
+  };
+  box.append(add);
+}
+
+async function loadLabels() {
+  const { labels } = await api("/api/labels");
+  const sel = $("#library-label");
+  const cur = sel.value;
+  sel.replaceChildren(new Option("ทุกป้าย", ""), new Option("ยังไม่มีป้าย", "none"),
+    ...labels.map((l) => new Option(`${l.name} (${l.count})`, l.id)));
+  sel.value = [...sel.options].some((o) => o.value === cur) ? cur : "";
+  $("#label-list").replaceChildren(...labels.map((l) => new Option(l.name)));
+  $("#label-tools").hidden = !+sel.value;
+  return labels;
+}
+
+async function loadAuthors(list, platform, saved) {
+  try {
+    const { authors } = await api("/api/authors?" + new URLSearchParams({ platform, saved: saved ? "1" : "" }));
+    $(list).replaceChildren(...authors.map((a) => new Option(a)));
+  } catch { /* suggestions only */ }
+}
+
+// date and author filters shared by search and library
+function filterParams(params, prefix) {
+  const author = $(`#${prefix}author`).value.trim().replace(/^@/, "");
+  if (author) params.set("author", author);
+  const from = $(`#${prefix}from`).value, to = $(`#${prefix}to`).value;
+  if (from) params.set("from", from);
+  if (to) params.set("to", to);
+  return params;
+}
+
 function render(grid, items, local = false) {
   grid.replaceChildren(...items.map((it) => renderCard(it, local)));
 }
@@ -113,7 +192,7 @@ async function doSearch(ev) {
   const msg = $("#search-msg");
   const q = $("#q").value.trim();
   const platform = $("#platform").value;
-  const params = new URLSearchParams({ q, platform, sort: $("#search-sort").value });
+  const params = filterParams(new URLSearchParams({ q, platform, sort: $("#search-sort").value }), "");
   if ($("#only-new").checked) params.set("new", "1");
   try {
     const res = await api("/api/items?" + params);
@@ -412,7 +491,11 @@ async function addWatch(ev) {
 async function loadLibrary(ev) {
   ev && ev.preventDefault();
   const msg = $("#library-msg");
-  const params = new URLSearchParams({ status: "saved", platform: $("#library-platform").value, q: $("#hashtag").value, sort: $("#library-sort").value });
+  const platform = $("#library-platform").value;
+  const label = $("#library-label").value;
+  const params = filterParams(new URLSearchParams({ status: "saved", platform, q: $("#hashtag").value, sort: $("#library-sort").value, label }), "library-");
+  $("#label-tools").hidden = !+label;
+  loadAuthors("#library-author-list", platform, true);
   try {
     const res = await api("/api/items?" + params);
     render($("#library-grid"), res.items, true);
@@ -471,7 +554,7 @@ function show(view) {
   document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.view === view));
   for (const v of ["search", "watches", "library"]) $(`#${v}-view`).hidden = v !== view;
   if (view === "watches") loadWatches(); else clearTimeout(watchTimer);
-  if (view === "library") loadLibrary();
+  if (view === "library") loadLabels().then(() => loadLibrary());
 }
 
 async function pollSaves() {
@@ -486,6 +569,31 @@ async function init() {
   $("#search-form").onsubmit = doSearch;
   $("#watch-form").onsubmit = addWatch;
   $("#library-form").onsubmit = loadLibrary;
+  $("#library-label").onchange = loadLibrary;
+  $("#platform").onchange = () => loadAuthors("#author-list", $("#platform").value, false);
+  for (const [form, prefix, run] of [["#search-form", "", doSearch], ["#library-form", "library-", loadLibrary]]) {
+    $(form + " .clear-filters").onclick = () => {
+      for (const f of ["author", "from", "to"]) $(`#${prefix}${f}`).value = "";
+      if (prefix) $("#library-label").value = "";
+      run();
+    };
+  }
+  $("#label-rename").onclick = async () => {
+    const sel = $("#library-label");
+    const old = sel.selectedOptions[0].text.replace(/ \(\d+\)$/, "");
+    const name = prompt("ชื่อป้ายใหม่", old);
+    if (!name || name.trim() === old) return;
+    try { await post(`/api/labels/${sel.value}`, { name }, "PATCH"); await loadLabels(); loadLibrary(); }
+    catch (e) { $("#library-msg").className = "msg error"; $("#library-msg").textContent = e.message; }
+  };
+  $("#label-delete").onclick = async () => {
+    const sel = $("#library-label");
+    if (!confirm(`ลบป้าย “${sel.selectedOptions[0].text}”? (คลิปและไฟล์ยังอยู่ แค่เอาป้ายออก)`)) return;
+    await api(`/api/labels/${sel.value}`, { method: "DELETE" });
+    sel.value = "";
+    await loadLabels();
+    loadLibrary();
+  };
   $("#viewer-close").onclick = closeViewer;
   $("#viewer").onclick = (e) => { if (e.target.id === "viewer") closeViewer(); };
   document.addEventListener("keydown", (e) => {
@@ -500,6 +608,8 @@ async function init() {
     for (const sel of ["#platform", "#library-platform"]) $(sel).append(new Option(p, p));
   }
   renderPlatformChecks();
+  loadAuthors("#author-list", "", false);
+  loadLabels().catch(() => {});
   $("#footer").textContent = `ไฟล์จะถูกบันทึกที่ ${cfg.download_dir}`;
   setInterval(pollSaves, 2000);
   doSearch();
