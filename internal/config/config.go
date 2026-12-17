@@ -39,6 +39,7 @@ type Config struct {
 	Workers           int
 	YtDlpPath         string
 	GalleryDlPath     string
+	FFmpegPath        string
 }
 
 // LoadDotEnv sets variables from path that are not already set in the environment.
@@ -89,6 +90,7 @@ func Load() (Config, error) {
 		ChromePath:    os.Getenv("CHROME_PATH"),
 		YtDlpPath:     env("YTDLP_PATH", "yt-dlp"),
 		GalleryDlPath: env("GALLERYDL_PATH", "gallery-dl"),
+		FFmpegPath:    env("FFMPEG_PATH", "ffmpeg"),
 	}
 	if c.TikTokSource != "browser" && c.TikTokSource != "apify" {
 		return c, fmt.Errorf("TIKTOK_SOURCE must be browser or apify")

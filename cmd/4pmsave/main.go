@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -124,6 +125,11 @@ func main() {
 	}
 	thumbDir := filepath.Join(cfg.DataDir, "thumbs")
 	syncer := watch.New(store, srcs, dl, thumbDir)
+	if ff, err := exec.LookPath(cfg.FFmpegPath); err == nil {
+		syncer.FFmpeg = ff
+	} else {
+		log.Printf("ffmpeg not found (%s): Instagram videos get no cover; brew install ffmpeg", cfg.FFmpegPath)
+	}
 	if err := syncer.Start(ctx, cfg.Scheduler); err != nil {
 		log.Fatal(err)
 	}
