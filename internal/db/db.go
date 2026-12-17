@@ -189,6 +189,23 @@ func (d *DB) SetThumbPath(ctx context.Context, itemID int64, path string) error 
 	return err
 }
 
+// MissingThumbs returns the ids, out of ids, that have no local cover yet.
+func (d *DB) MissingThumbs(ctx context.Context, ids []int64) (map[int64]bool, error) {
+	rows, err := d.pool.Query(ctx, `SELECT id FROM media_items WHERE id = ANY($1) AND thumb_path = ''`, ids)
+	if err != nil {
+		return nil, err
+	}
+	missing, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[int64]bool, len(missing))
+	for _, id := range missing {
+		out[id] = true
+	}
+	return out, nil
+}
+
 // ItemFilter selects items for search and the library.
 type ItemFilter struct {
 	Query    string // "#tag" matches a hashtag; words match caption, author or hashtag

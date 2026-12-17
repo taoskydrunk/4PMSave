@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -132,5 +134,49 @@ func TestSchedulerRunsDueWatchesOneAtATime(t *testing.T) {
 	}
 	if !s.SyncNow(a.ID) || s.SyncNow(a.ID) {
 		t.Fatal("SyncNow queues once until the run starts")
+	}
+}
+
+// Instagram hashtag search gives videos without a cover: grab a frame with ffmpeg,
+// also for items synced before (re-sync fills the missing cover).
+func TestRunMakesVideoCoverWithFFmpeg(t *testing.T) {
+	ff, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	ctx := context.Background()
+	d := dbtest.New(t)
+	mp4 := filepath.Join(t.TempDir(), "v.mp4")
+	if out, err := exec.Command(ff, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=320x568:rate=10:duration=2",
+		"-pix_fmt", "yuv420p", mp4).CombinedOutput(); err != nil {
+		t.Skipf("ffmpeg cannot make a test video: %v %s", err, out)
+	}
+	video := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, mp4) }))
+	defer video.Close()
+
+	src := &fakeSource{items: []db.Item{
+		{Platform: "instagram", ExternalID: "9", URL: "https://www.instagram.com/p/x/", MediaType: "video", MediaURLs: []string{video.URL + "/v.mp4"}, PostedAt: time.Now()},
+	}}
+	s := New(d, map[string]sources.Source{"instagram": src}, nil, t.TempDir())
+	w, _ := d.CreateWatch(ctx, db.Watch{Platform: "instagram", Query: "#cat", IntervalMinutes: 60, MaxItems: 10, Enabled: true})
+
+	// first sync without ffmpeg: no cover, like items synced before this fix
+	if _, err := s.Run(ctx, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	if items, _ := d.Items(ctx, db.ItemFilter{WatchID: w.ID}); len(items) != 1 || items[0].HasThumb {
+		t.Fatalf("items before: %+v", items)
+	}
+	s.FFmpeg = ff
+	if _, err := s.Run(ctx, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	items, _ := d.Items(ctx, db.ItemFilter{WatchID: w.ID})
+	if len(items) != 1 || !items[0].HasThumb {
+		t.Fatalf("no cover after re-sync: %+v", items)
+	}
+	b, _ := os.ReadFile(items[0].ThumbPath)
+	if len(b) < 3 || b[0] != 0xFF || b[1] != 0xD8 {
+		t.Errorf("cover is not a JPEG (%d bytes)", len(b))
 	}
 }

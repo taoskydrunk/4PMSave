@@ -119,6 +119,15 @@ func (m *Manager) download(ctx context.Context, it db.Item) (string, error) {
 		return folder, nil
 	}
 
+	// a direct video link (Instagram Graph API) needs no extractor
+	if len(it.MediaURLs) == 1 {
+		folder := filepath.Join(dir, safe(it.Author)+"_"+safe(it.ExternalID))
+		if err := m.fetchImages(ctx, folder, it.MediaURLs, referer(it.URL)); err != nil {
+			return "", err
+		}
+		return folder, nil
+	}
+
 	tmpl := filepath.Join(dir, "%(uploader|unknown)s_%(id)s.%(ext)s")
 	out, errb, err := m.Run(ctx, m.YtDlp, "--no-progress", "--no-simulate", "--restrict-filenames",
 		"-o", tmpl, "--print", "after_move:filepath", it.URL)
@@ -128,7 +137,8 @@ func (m *Manager) download(ctx context.Context, it db.Item) (string, error) {
 	return lastPath(out, dir), nil
 }
 
-// fetchImages downloads direct image links (e.g. Facebook CDN) into folder.
+// fetchImages downloads direct media links (Facebook, TikTok and Instagram
+// CDNs; images or videos) into folder.
 func (m *Manager) fetchImages(ctx context.Context, folder string, urls []string, ref string) error {
 	if err := os.MkdirAll(folder, 0o755); err != nil {
 		return err
@@ -153,6 +163,10 @@ func (m *Manager) fetchImages(ctx context.Context, folder string, urls []string,
 			ext = ".png"
 		case "image/webp":
 			ext = ".webp"
+		case "video/mp4":
+			ext = ".mp4"
+		case "video/quicktime":
+			ext = ".mov"
 		}
 		if resp.StatusCode != http.StatusOK {
 			resp.Body.Close()

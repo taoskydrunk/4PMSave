@@ -134,6 +134,24 @@ func TestWatchAllPlatforms(t *testing.T) {
 	}
 }
 
+func TestHashtagOnlyPlatform(t *testing.T) {
+	d := dbtest.New(t)
+	s := &Server{DB: d, Platforms: []string{"tiktok", "instagram"}, HashtagOnly: []string{"instagram"}, Syncer: &fakeSyncer{}, Downloads: nopEnqueuer{}}
+	h := s.Handler()
+	if rr := call(t, h, "POST", "/api/watches", `{"platform":"instagram","query":"cute cats"}`); rr.Code != http.StatusBadRequest {
+		t.Fatalf("words on instagram: %d", rr.Code)
+	}
+	// following words on all platforms skips instagram
+	rr := call(t, h, "POST", "/api/watches", `{"query":"cute cats"}`)
+	if rr.Code != http.StatusCreated || strings.Contains(rr.Body.String(), "instagram") {
+		t.Fatalf("all, words: %d %s", rr.Code, rr.Body)
+	}
+	rr = call(t, h, "POST", "/api/watches", `{"query":"#cat"}`)
+	if rr.Code != http.StatusCreated || !strings.Contains(rr.Body.String(), `"platform":"instagram"`) {
+		t.Fatalf("all, hashtag: %d %s", rr.Code, rr.Body)
+	}
+}
+
 func TestSyncPlatformSwitchedOff(t *testing.T) {
 	ctx := context.Background()
 	d := dbtest.New(t)

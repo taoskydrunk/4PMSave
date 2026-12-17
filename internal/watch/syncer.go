@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -33,6 +34,7 @@ type Syncer struct {
 	Sources   map[string]sources.Source
 	Downloads Enqueuer
 	ThumbDir  string
+	FFmpeg    string // grabs a frame as the cover of videos that come without one (Instagram); "" = off
 	HTTP      *http.Client
 	Tick      time.Duration        // how often to look for due watches
 	Gap       func() time.Duration // pause between two syncs
@@ -180,9 +182,19 @@ func (s *Syncer) Run(ctx context.Context, id int64) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	var noThumb map[int64]bool
+	if s.FFmpeg != "" && s.ThumbDir != "" && len(ids) > 0 {
+		if noThumb, err = s.DB.MissingThumbs(ctx, ids); err != nil {
+			log.Printf("thumbs: %v", err)
+		}
+	}
 	for i, itemID := range ids {
-		if inserted[i] && found[i].ThumbURL != "" {
-			s.saveThumb(ctx, itemID, found[i])
+		switch it := found[i]; {
+		case inserted[i] && it.ThumbURL != "":
+			s.saveThumb(ctx, itemID, it)
+		case it.ThumbURL == "" && it.MediaType == "video" && len(it.MediaURLs) > 0 && noThumb[itemID]:
+			// also covers items synced before this existed, while the video link still works
+			s.saveVideoFrame(ctx, itemID, it)
 		}
 		if w.AutoDownload {
 			if sv, queued, err := s.DB.QueueSave(ctx, itemID); err == nil && queued && s.Downloads != nil {
@@ -234,6 +246,32 @@ func (s *Syncer) saveThumb(ctx context.Context, itemID int64, it db.Item) {
 	if err := s.DB.SetThumbPath(ctx, itemID, path); err != nil {
 		log.Printf("thumb %d: %v", itemID, err)
 	}
+}
+
+// saveVideoFrame makes a cover from a frame of the video, for sources that give
+// only the video file (Instagram hashtag search has no thumbnail_url).
+func (s *Syncer) saveVideoFrame(ctx context.Context, itemID int64, it db.Item) {
+	dir := filepath.Join(s.ThumbDir, it.Platform)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return
+	}
+	path := filepath.Join(dir, safeName(it.ExternalID)+".jpg")
+	// 1s in skips black fade-ins; very short clips fall back to the first frame
+	for _, at := range []string{"1", "0"} {
+		c, cancel := context.WithTimeout(ctx, 45*time.Second)
+		err := exec.CommandContext(c, s.FFmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
+			"-ss", at, "-i", it.MediaURLs[0], "-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "4",
+			"-f", "image2", "-y", path).Run()
+		cancel()
+		if fi, serr := os.Stat(path); err == nil && serr == nil && fi.Size() > 0 {
+			if err := s.DB.SetThumbPath(ctx, itemID, path); err != nil {
+				log.Printf("thumb %d: %v", itemID, err)
+			}
+			return
+		}
+	}
+	os.Remove(path)
+	log.Printf("thumb %d: ffmpeg could not grab a frame from the video", itemID)
 }
 
 func safeName(s string) string {

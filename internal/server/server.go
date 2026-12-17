@@ -36,10 +36,12 @@ type Server struct {
 	// SyncPlatforms can be watched and synced now; nil means all Platforms.
 	// A platform drops out when switched off (TIKTOK_ENABLED, FACEBOOK_ENABLED, APIFY_ENABLED).
 	SyncPlatforms []string
-	Syncer        Syncer
-	Downloads     Enqueuer
-	DownloadDir   string
-	ThumbDir      string
+	// HashtagOnly platforms can only follow a single #hashtag (Instagram's API).
+	HashtagOnly []string
+	Syncer      Syncer
+	Downloads   Enqueuer
+	DownloadDir string
+	ThumbDir    string
 }
 
 func (s *Server) Handler() http.Handler {
@@ -73,7 +75,7 @@ func (s *Server) syncPlatforms() []string {
 	return s.SyncPlatforms
 }
 
-const msgSyncOff = "sync แพลตฟอร์มนี้ปิดอยู่ (ดู TIKTOK_ENABLED / FACEBOOK_ENABLED ใน .env)"
+const msgSyncOff = "sync แพลตฟอร์มนี้ปิดอยู่ (ดู TIKTOK_ENABLED / FACEBOOK_ENABLED / INSTAGRAM_ENABLED ใน .env)"
 
 // items searches what earlier syncs stored; it never calls a platform.
 func (s *Server) items(w http.ResponseWriter, r *http.Request) {
@@ -186,6 +188,14 @@ func (s *Server) createWatch(w http.ResponseWriter, r *http.Request) {
 		platforms = []string{in.Platform}
 	} else if len(platforms) == 0 {
 		platforms = s.syncPlatforms()
+	}
+	if !isHashtag(in.Query) {
+		kept := slices.DeleteFunc(slices.Clone(platforms), func(p string) bool { return slices.Contains(s.HashtagOnly, p) })
+		if len(kept) == 0 {
+			writeErr(w, http.StatusBadRequest, strings.Join(platforms, ", ")+" ติดตามได้เฉพาะ #hashtag คำเดียว")
+			return
+		}
+		platforms = kept // following "all" skips the platforms that cannot search words
 	}
 	for _, p := range platforms {
 		if !slices.Contains(s.Platforms, p) {
@@ -462,4 +472,10 @@ func kind(name string) string {
 		return "image"
 	}
 	return "other"
+}
+
+// isHashtag reports whether q is one word, with or without a leading #.
+func isHashtag(q string) bool {
+	tag := strings.TrimPrefix(strings.TrimSpace(q), "#")
+	return tag != "" && !strings.ContainsAny(tag, " \t#")
 }
