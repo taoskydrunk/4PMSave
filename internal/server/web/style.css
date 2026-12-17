@@ -72,3 +72,15 @@ dialog::backdrop { background:#000a; }
 .pstat { margin-bottom:6px; }
 .pstat.off { opacity:.5; }
 button.small { font-size:12px; padding:2px 8px; margin:2px 4px 0 0; }
+.filters { display:flex; flex-wrap:wrap; gap:8px; align-items:center; flex-basis:100%; }
+.author-input { width:180px; }
+input[type=date] { color-scheme:dark; padding:6px 8px; }
+.clear-filters { cursor:pointer; color:var(--muted); }
+#label-tools[hidden] { display:none; }
+.author.link { font-size:12px; color:var(--muted); }
+.author.link:hover { color:var(--accent); }
+.labels { display:flex; flex-wrap:wrap; gap:4px; align-items:center; }
+.chip { font-size:12px; padding:1px 8px; border-radius:999px; border:1px solid var(--accent); color:var(--accent); background:none; cursor:pointer; display:inline-flex; gap:4px; align-items:center; }
+.chip .x { color:var(--muted); }
+.chip .x:hover { color:var(--bad); }
+input.label-add { width:110px; font-size:12px; padding:1px 8px; border-radius:999px; }
