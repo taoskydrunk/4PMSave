@@ -44,7 +44,10 @@ make run            # = docker compose up -d --wait แล้ว go run ./cmd/4p
   - ใช้ร่วมกับ `TIKTOK_SOURCE=apify` ไม่ได้ แอปจะไม่ยอมเริ่ม
 - **Facebook (ปิดอยู่โดยค่าเริ่มต้น เปิดด้วย `FACEBOOK_ENABLED=true`):** ใช้ Apify actor `scraper_one~facebook-posts-search` (ราว $2 ต่อ 1,000 โพสต์) ทุกรอบ sync เสียเครดิต จึงควรตั้ง "ครั้งละ" ให้น้อยและความถี่ให้ห่าง เปลี่ยน actor ได้ด้วย `APIFY_FACEBOOK_ACTOR` / `APIFY_FACEBOOK_INPUT`
 - **ดาวน์โหลด:** วิดีโอใช้ `yt-dlp` โพสต์รูปโหลดจากลิงก์ตรง (หรือ `gallery-dl`) ไฟล์อยู่ที่ `~/Downloads/4PMSave/<platform>/` ถ้าดาวน์โหลดเริ่มพัง ลอง `brew upgrade yt-dlp gallery-dl`
-- **ดาวน์โหลดอัตโนมัติ:** เปิดได้ทีละรายการติดตาม ระวังพื้นที่ดิสก์
+- **ดาวน์โหลดอัตโนมัติ:** เปิดได้ทีละรายการติดตาม ทุกครั้งที่ sync แอปจะโหลดโพสต์ที่ตรงกฎให้เอง ระวังพื้นที่ดิสก์
+  - กฎ: ประเภท (ทุกประเภท / เฉพาะวิดีโอ / เฉพาะรูป) และอายุโพสต์ (เช่น ไม่เกิน 7 วัน) โพสต์ที่ไม่มีวันที่จะถูกโหลดด้วย
+  - ไฟล์ที่โหลดแล้วไม่โหลดซ้ำ ไฟล์ที่ล้มเหลวจะลองใหม่ใน sync รอบถัดไป (ได้ลิงก์ใหม่มาด้วย)
+  - ประวัติ sync แสดงจำนวนที่โหลดเองในแต่ละรอบ
 
 ## Instagram (Graph API ทางการ)
 
@@ -106,7 +109,7 @@ internal/server/      JSON API และหน้าเว็บ (HTML/JS ที
 | POST | `/api/items/{id}/save` | สั่งบันทึกลงเครื่อง |
 | GET | `/api/saves/{id}` | สถานะการบันทึก |
 | GET | `/api/saves/{id}/files`, `/files/{n}` | ไฟล์ที่ดาวน์โหลดแล้ว (เฉพาะใน DOWNLOAD_DIR) |
-| GET / POST | `/api/watches` | รายการติดตาม / เพิ่ม (`{"platforms":[] = ทุกแพลตฟอร์ม,"query","interval_minutes","max_items","auto_download","sync_now"}`) |
+| GET / POST | `/api/watches` | รายการติดตาม / เพิ่ม (`{"platforms":[] = ทุกแพลตฟอร์ม,"query","interval_minutes","max_items","auto_download","auto_media":"all\|video\|image","auto_max_age_days":0 = ไม่จำกัด,"sync_now"}`) |
 | PATCH / DELETE | `/api/watches/{id}` | แก้ความถี่ จำนวน เปิดปิด / เลิกติดตาม (โพสต์ที่เก็บแล้วยังอยู่) |
 | POST | `/api/watches/{id}/sync` | sync ตอนนี้ |
 | GET | `/api/watches/{id}/runs` | ประวัติ sync 20 รอบล่าสุด |

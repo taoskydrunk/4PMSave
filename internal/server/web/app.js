@@ -383,7 +383,7 @@ function watchRow(ws) {
   for (const p of missing) {
     statuses.append(button(`+ ${p}`, async (e) => {
       e.target.disabled = true;
-      await post("/api/watches", { platforms: [p], query, interval_minutes: ws[0].interval_minutes, max_items: ws[0].max_items, auto_download: ws[0].auto_download, sync_now: true });
+      await post("/api/watches", { platforms: [p], query, interval_minutes: ws[0].interval_minutes, max_items: ws[0].max_items, auto_download: ws[0].auto_download, auto_media: ws[0].auto_media, auto_max_age_days: ws[0].auto_max_age_days, sync_now: true });
       loadWatches();
     }, "small"));
   }
@@ -407,7 +407,7 @@ function watchRow(ws) {
     cell(interval),
     cell(span(`${items}`), fresh ? span(`ใหม่ ${fresh}`, "sub") : ""),
     cell(span(next ? until(next) : "ปิดอยู่", "sub")),
-    cell(toggle(ws.some((w) => w.auto_download), (v) => patchAll({ auto_download: v })), span(mixed("auto_download"), "sub")),
+    autoCell(ws, patchAll, mixed),
     cell(toggle(ws.some((w) => w.enabled), (v) => patchAll({ enabled: v })), span(mixed("enabled"), "sub")),
     cell(
       syncBtn,
@@ -422,13 +422,41 @@ function watchRow(ws) {
   return tr;
 }
 
+const AUTO_MEDIA = [["all", "ทุกประเภท"], ["video", "เฉพาะวิดีโอ"], ["image", "เฉพาะรูป"]];
+const AUTO_AGE = [[0, "ทุกอายุโพสต์"], [1, "ไม่เกิน 1 วัน"], [3, "ไม่เกิน 3 วัน"], [7, "ไม่เกิน 7 วัน"], [30, "ไม่เกิน 30 วัน"]];
+
+// a select for one auto-download rule; platforms with different values show "ต่างกัน"
+function ruleSelect(ws, key, choices, onpick) {
+  const sel = document.createElement("select");
+  sel.className = "small";
+  for (const [v, t] of choices) sel.append(new Option(t, v));
+  for (const w of ws) if (![...sel.options].some((o) => o.value === String(w[key]))) sel.append(new Option(`${w[key]} วัน`, w[key]));
+  if (same(ws, key)) sel.value = String(ws[0][key]);
+  else { sel.prepend(new Option("ต่างกัน", "")); sel.value = ""; }
+  sel.onchange = () => sel.value !== "" && onpick(sel.value);
+  return sel;
+}
+
+// auto-download: on/off plus its rules (media type, post age)
+function autoCell(ws, patchAll, mixed) {
+  const on = ws.some((w) => w.auto_download);
+  const td = cell(toggle(on, (v) => patchAll({ auto_download: v })), span(mixed("auto_download"), "sub"));
+  if (on) {
+    td.append(
+      ruleSelect(ws, "auto_media", AUTO_MEDIA, (v) => patchAll({ auto_media: v })),
+      ruleSelect(ws, "auto_max_age_days", AUTO_AGE, (v) => patchAll({ auto_max_age_days: +v })),
+    );
+  }
+  return td;
+}
+
 async function showRuns(ws) {
   const all = await Promise.all(ws.map(async (w) => (await api(`/api/watches/${w.id}/runs`)).runs.map((r) => ({ ...r, platform: w.platform }))));
   const runs = all.flat().sort((a, b) => b.started_at.localeCompare(a.started_at)).slice(0, 30);
   $("#runs-title").textContent = `ประวัติ sync: ${ws[0].query}`;
   $("#runs-body").replaceChildren(...runs.map((r) => {
     const tr = document.createElement("tr");
-    tr.append(cell(fmtDate(r.started_at)), cell(r.platform), cell(span(WSTATUS[r.status] || r.status, "st-" + r.status)), cell(String(r.found)), cell(String(r.new_count)), cell(span(r.error || "", "bad")));
+    tr.append(cell(fmtDate(r.started_at)), cell(r.platform), cell(span(WSTATUS[r.status] || r.status, "st-" + r.status)), cell(String(r.found)), cell(String(r.new_count)), cell(String(r.auto_queued || 0)), cell(span(r.error || "", "bad")));
     return tr;
   }));
   $("#runs-dialog").showModal();
@@ -476,7 +504,8 @@ async function addWatch(ev) {
     await post("/api/watches", {
       platforms, query: $("#w-query").value,
       interval_minutes: +$("#w-interval").value, max_items: +$("#w-max").value,
-      auto_download: $("#w-auto").checked, sync_now: true,
+      auto_download: $("#w-auto").checked, auto_media: $("#w-auto-media").value,
+      auto_max_age_days: +$("#w-auto-age").value, sync_now: true,
     });
     $("#w-query").value = "";
     loadWatches();
@@ -583,6 +612,7 @@ async function init() {
   document.querySelectorAll(".tab").forEach((t) => (t.onclick = () => show(t.dataset.view)));
   $("#search-form").onsubmit = doSearch;
   $("#watch-form").onsubmit = addWatch;
+  $("#w-auto").onchange = () => ($("#w-auto-rules").hidden = !$("#w-auto").checked);
   $("#library-form").onsubmit = loadLibrary;
   $("#library-label").onchange = loadLibrary;
   $("#platform").onchange = () => loadAuthors("#author-list", $("#platform").value, false);

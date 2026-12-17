@@ -206,6 +206,8 @@ func (s *Server) createWatch(w http.ResponseWriter, r *http.Request) {
 		MaxItems        int      `json:"max_items"`
 		Enabled         *bool    `json:"enabled"`
 		AutoDownload    bool     `json:"auto_download"`
+		AutoMedia       string   `json:"auto_media"`
+		AutoMaxAgeDays  int      `json:"auto_max_age_days"`
 		SyncNow         bool     `json:"sync_now"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
@@ -252,11 +254,19 @@ func (s *Server) createWatch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "ความถี่ต้องไม่ต่ำกว่า 15 นาที และจำนวนโพสต์ต้องอยู่ระหว่าง 1–500")
 		return
 	}
+	if in.AutoMedia == "" {
+		in.AutoMedia = db.AutoMediaAll
+	}
+	if msg := checkAutoRules(&in.AutoMedia, &in.AutoMaxAgeDays); msg != "" {
+		writeErr(w, http.StatusBadRequest, msg)
+		return
+	}
 	enabled := in.Enabled == nil || *in.Enabled
 	created := []watchJSON{}
 	for _, p := range platforms {
 		wt, err := s.DB.CreateWatch(r.Context(), db.Watch{Platform: p, Query: in.Query, IntervalMinutes: in.IntervalMinutes,
-			MaxItems: in.MaxItems, Enabled: enabled, AutoDownload: in.AutoDownload})
+			MaxItems: in.MaxItems, Enabled: enabled, AutoDownload: in.AutoDownload,
+			AutoMedia: in.AutoMedia, AutoMaxAgeDays: in.AutoMaxAgeDays})
 		if errors.Is(err, db.ErrDuplicate) {
 			continue // already followed there: keep its own settings
 		}
@@ -294,6 +304,10 @@ func (s *Server) updateWatch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "ความถี่ต้องไม่ต่ำกว่า 15 นาที และจำนวนโพสต์ต้องอยู่ระหว่าง 1–500")
 		return
 	}
+	if msg := checkAutoRules(u.AutoMedia, u.AutoMaxAgeDays); msg != "" {
+		writeErr(w, http.StatusBadRequest, msg)
+		return
+	}
 	wt, err := s.DB.UpdateWatch(r.Context(), id, u)
 	if errors.Is(err, db.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, "watch not found")
@@ -304,6 +318,17 @@ func (s *Server) updateWatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.withQueued(wt))
+}
+
+// checkAutoRules validates the auto-download rules that are set (nil = unchanged).
+func checkAutoRules(media *string, maxAgeDays *int) string {
+	if media != nil && !slices.Contains([]string{db.AutoMediaAll, db.AutoMediaVideo, db.AutoMediaImage}, *media) {
+		return "auto_media ต้องเป็น all, video หรือ image"
+	}
+	if maxAgeDays != nil && (*maxAgeDays < 0 || *maxAgeDays > db.MaxAutoAgeDays) {
+		return "อายุโพสต์ต้องอยู่ระหว่าง 0–3650 วัน (0 = ไม่จำกัด)"
+	}
+	return ""
 }
 
 func (s *Server) deleteWatch(w http.ResponseWriter, r *http.Request) {
