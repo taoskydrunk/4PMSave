@@ -51,7 +51,8 @@ func TestWatchesAPIAndSearchFromDB(t *testing.T) {
 	if rr := call(t, h, "POST", "/api/watches", `{"platform":"tiktok","query":"#CAT"}`); rr.Code != http.StatusConflict {
 		t.Fatalf("duplicate: %d", rr.Code)
 	}
-	for _, bad := range []string{`{"platform":"x","query":"a"}`, `{"platform":"tiktok","query":" "}`, `{"platform":"tiktok","query":"a","interval_minutes":5}`} {
+	for _, bad := range []string{`{"platform":"x","query":"a"}`, `{"platform":"tiktok","query":" "}`, `{"platform":"tiktok","query":"a","interval_minutes":5}`,
+		`{"platform":"tiktok","query":"a","auto_media":"gif"}`, `{"platform":"tiktok","query":"a","auto_max_age_days":-1}`} {
 		if rr := call(t, h, "POST", "/api/watches", bad); rr.Code != http.StatusBadRequest {
 			t.Errorf("%s: %d", bad, rr.Code)
 		}
@@ -59,6 +60,16 @@ func TestWatchesAPIAndSearchFromDB(t *testing.T) {
 	id := strconv.FormatInt(wt.ID, 10)
 	if rr := call(t, h, "PATCH", "/api/watches/"+id, `{"enabled":false,"interval_minutes":120}`); rr.Code != 200 || !strings.Contains(rr.Body.String(), `"enabled":false`) {
 		t.Fatalf("patch: %d %s", rr.Code, rr.Body)
+	}
+	rr = call(t, h, "PATCH", "/api/watches/"+id, `{"auto_download":true,"auto_media":"video","auto_max_age_days":3}`)
+	if rr.Code != 200 || !strings.Contains(rr.Body.String(), `"auto_media":"video","auto_max_age_days":3`) {
+		t.Fatalf("patch auto rules: %d %s", rr.Code, rr.Body)
+	}
+	if rr := call(t, h, "PATCH", "/api/watches/"+id, `{"auto_media":"gif"}`); rr.Code != http.StatusBadRequest {
+		t.Fatalf("bad auto_media: %d", rr.Code)
+	}
+	if wt.AutoMedia != db.AutoMediaAll || wt.AutoMaxAgeDays != 0 {
+		t.Fatalf("auto rule defaults: %+v", wt)
 	}
 	if rr := call(t, h, "POST", "/api/watches/"+id+"/sync", ""); rr.Code != http.StatusAccepted || len(sy.synced) != 2 {
 		t.Fatalf("sync: %d", rr.Code)

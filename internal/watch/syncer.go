@@ -143,13 +143,13 @@ func (s *Syncer) worker(ctx context.Context) {
 			if err != nil {
 				log.Printf("sync watch %d: %v", id, err)
 			} else {
-				log.Printf("sync watch %d: found %d, new %d", id, res.Found, res.New)
+				log.Printf("sync watch %d: found %d, new %d, auto-download %d", id, res.Found, res.New, res.AutoQueued)
 			}
 		}
 	}
 }
 
-type Result struct{ Found, New int }
+type Result struct{ Found, New, AutoQueued int }
 
 // Run syncs one watch now and records the run.
 func (s *Syncer) Run(ctx context.Context, id int64) (Result, error) {
@@ -182,6 +182,13 @@ func (s *Syncer) Run(ctx context.Context, id int64) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	// downloads go first: Instagram media links expire within days, covers can wait
+	queued := s.autoDownload(ctx, w, ids, found)
+	if queued > 0 {
+		if err := s.DB.SetRunAutoQueued(context.WithoutCancel(ctx), runID, queued); err != nil {
+			log.Printf("sync watch %d: %v", id, err)
+		}
+	}
 	var noThumb map[int64]bool
 	if s.FFmpeg != "" && s.ThumbDir != "" && len(ids) > 0 {
 		if noThumb, err = s.DB.MissingThumbs(ctx, ids); err != nil {
@@ -196,13 +203,34 @@ func (s *Syncer) Run(ctx context.Context, id int64) (Result, error) {
 			// also covers items synced before this existed, while the video link still works
 			s.saveVideoFrame(ctx, itemID, it)
 		}
-		if w.AutoDownload {
-			if sv, queued, err := s.DB.QueueSave(ctx, itemID); err == nil && queued && s.Downloads != nil {
-				s.Downloads.Enqueue(sv.ID)
-			}
+	}
+	return Result{Found: len(ids), New: newCount, AutoQueued: queued}, searchErr
+}
+
+// autoDownload queues the found items that match the watch's rules and returns
+// how many jobs it started. Saves that are done or in progress are left alone;
+// failed ones are retried, since a sync brings fresh media links.
+func (s *Syncer) autoDownload(ctx context.Context, w db.Watch, ids []int64, found []db.Item) int {
+	if !w.AutoDownload || s.Downloads == nil {
+		return 0
+	}
+	now := time.Now()
+	n := 0
+	for i, itemID := range ids {
+		if !w.WantsAuto(found[i], now) {
+			continue
+		}
+		sv, queued, err := s.DB.QueueSave(ctx, itemID)
+		if err != nil {
+			log.Printf("auto download item %d: %v", itemID, err)
+			continue
+		}
+		if queued {
+			s.Downloads.Enqueue(sv.ID)
+			n++
 		}
 	}
-	return Result{Found: len(ids), New: newCount}, searchErr
+	return n
 }
 
 // saveThumb keeps a local copy of the cover, because platform links expire.

@@ -69,4 +69,5 @@ dialog::backdrop { background:#000a; }
 .checks { display:flex; gap:10px; align-items:center; }
 .pstat { margin-bottom:6px; }
 .pstat.off { opacity:.5; }
+select.small { font-size:12px; padding:2px 6px; margin:4px 4px 0 0; display:block; }
 button.small { font-size:12px; padding:2px 8px; margin:2px 4px 0 0; }
