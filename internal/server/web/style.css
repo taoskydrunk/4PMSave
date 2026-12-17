@@ -50,6 +50,8 @@ footer { padding:12px 24px 24px; color:var(--muted); font-size:12px; }
 .new[hidden] { display:none; }
 .banner { margin-top:12px; padding:10px 14px; border:1px solid var(--line); border-radius:10px; background:var(--card); display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
 .banner[hidden] { display:none; }
+.banner.token { margin:12px 24px 0; border-color:#d9a400; }
+.banner.token.expired { border-color:#e5484d; }
 .banner button { background:var(--accent); border-color:var(--accent); color:#111; font-weight:600; cursor:pointer; }
 label { color:var(--muted); display:flex; gap:6px; align-items:center; }
 #w-query { flex:1; min-width:220px; }

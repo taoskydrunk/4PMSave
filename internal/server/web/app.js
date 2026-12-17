@@ -481,6 +481,21 @@ async function pollSaves() {
   }
 }
 
+// warns before INSTAGRAM_TOKEN expires; Instagram sync fails silently after that
+function renderTokenBanner(st) {
+  const b = $("#token-banner");
+  b.hidden = !st || st.state === "ok" || st.state === "unknown" && !st.checked_at;
+  if (b.hidden) return;
+  b.className = `banner token ${st.state}`;
+  b.textContent = (st.state === "expired" ? "⛔ " : "⚠️ ") + "Instagram: " + st.message;
+}
+
+async function pollToken() {
+  try {
+    renderTokenBanner((await api("/api/config")).instagram_token);
+  } catch {}
+}
+
 async function init() {
   document.querySelectorAll(".tab").forEach((t) => (t.onclick = () => show(t.dataset.view)));
   $("#search-form").onsubmit = doSearch;
@@ -501,6 +516,8 @@ async function init() {
   }
   renderPlatformChecks();
   $("#footer").textContent = `ไฟล์จะถูกบันทึกที่ ${cfg.download_dir}`;
+  renderTokenBanner(cfg.instagram_token);
+  setInterval(pollToken, 10 * 60 * 1000);
   setInterval(pollSaves, 2000);
   doSearch();
 }

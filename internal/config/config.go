@@ -25,21 +25,25 @@ type Config struct {
 	InstagramVersion  string
 	InstagramMedia    string // recent, top or both
 	InstagramMaxPages int    // API calls per hashtag feed per sync
-	ApifyToken        string
-	TikTokActor       string
-	ApifyBaseURL      string
-	FacebookActor     string
-	TikTokSource      string // browser or apify
-	TikTokFallback    bool   // use Apify when the browser finds nothing
-	ChromePath        string
-	BrowserHeadless   bool
-	FacebookInput     string
-	DatabaseURL       string
-	Scheduler         bool // sync due watches automatically
-	Workers           int
-	YtDlpPath         string
-	GalleryDlPath     string
-	FFmpegPath        string
+	// with both set, the app renews INSTAGRAM_TOKEN before it expires
+	InstagramAppID     string
+	InstagramAppSecret string
+	InstagramWarnDays  int // warn this many days before the token expires
+	ApifyToken         string
+	TikTokActor        string
+	ApifyBaseURL       string
+	FacebookActor      string
+	TikTokSource       string // browser or apify
+	TikTokFallback     bool   // use Apify when the browser finds nothing
+	ChromePath         string
+	BrowserHeadless    bool
+	FacebookInput      string
+	DatabaseURL        string
+	Scheduler          bool // sync due watches automatically
+	Workers            int
+	YtDlpPath          string
+	GalleryDlPath      string
+	FFmpegPath         string
 }
 
 // LoadDotEnv sets variables from path that are not already set in the environment.
@@ -113,6 +117,11 @@ func Load() (Config, error) {
 	}
 	if c.InstagramMaxPages, err = strconv.Atoi(env("INSTAGRAM_MAX_PAGES", "10")); err != nil || c.InstagramMaxPages < 1 || c.InstagramMaxPages > 50 {
 		return c, fmt.Errorf("INSTAGRAM_MAX_PAGES must be 1-50")
+	}
+	c.InstagramAppID = os.Getenv("INSTAGRAM_APP_ID")
+	c.InstagramAppSecret = os.Getenv("INSTAGRAM_APP_SECRET")
+	if c.InstagramWarnDays, err = strconv.Atoi(env("INSTAGRAM_TOKEN_WARN_DAYS", "7")); err != nil || c.InstagramWarnDays < 1 || c.InstagramWarnDays > 60 {
+		return c, fmt.Errorf("INSTAGRAM_TOKEN_WARN_DAYS must be 1-60")
 	}
 	if c.ApifyEnabled, err = strconv.ParseBool(env("APIFY_ENABLED", "true")); err != nil {
 		return c, fmt.Errorf("APIFY_ENABLED: %w", err)

@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/taoskydrunk/4pmsave/internal/db"
+	"github.com/taoskydrunk/4pmsave/internal/sources"
 )
 
 //go:embed web
@@ -42,6 +43,9 @@ type Server struct {
 	Downloads   Enqueuer
 	DownloadDir string
 	ThumbDir    string
+	// InstagramToken reports whether INSTAGRAM_TOKEN is close to expiring;
+	// nil when Instagram sync is off.
+	InstagramToken interface{ Status() sources.TokenStatus }
 }
 
 func (s *Server) Handler() http.Handler {
@@ -65,7 +69,11 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) config(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"platforms": s.Platforms, "sync_platforms": s.syncPlatforms(), "download_dir": s.DownloadDir})
+	resp := map[string]any{"platforms": s.Platforms, "sync_platforms": s.syncPlatforms(), "download_dir": s.DownloadDir}
+	if s.InstagramToken != nil {
+		resp["instagram_token"] = s.InstagramToken.Status()
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) syncPlatforms() []string {

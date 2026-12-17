@@ -14,6 +14,7 @@ import (
 
 	"github.com/taoskydrunk/4pmsave/internal/db"
 	"github.com/taoskydrunk/4pmsave/internal/db/dbtest"
+	"github.com/taoskydrunk/4pmsave/internal/sources"
 )
 
 type fakeSyncer struct{ synced []int64 }
@@ -267,5 +268,20 @@ func TestServeSavedFile(t *testing.T) {
 	d.UpdateSave(ctx, sv.ID, db.StatusDone, folder, "")
 	if rr := get(base + "/0"); rr.Body.String() != "img1" {
 		t.Fatalf("folder first file: %q", rr.Body)
+	}
+}
+
+type fakeToken struct{ st sources.TokenStatus }
+
+func (f fakeToken) Status() sources.TokenStatus { return f.st }
+
+func TestConfigInstagramToken(t *testing.T) {
+	s := &Server{Platforms: []string{"instagram"}}
+	if rr := call(t, s.Handler(), "GET", "/api/config", ""); strings.Contains(rr.Body.String(), "instagram_token") {
+		t.Fatalf("no token status when Instagram is off: %s", rr.Body)
+	}
+	s.InstagramToken = fakeToken{sources.TokenStatus{State: sources.TokenWarn, Message: "หมดใน 5 วัน"}}
+	if rr := call(t, s.Handler(), "GET", "/api/config", ""); !strings.Contains(rr.Body.String(), `"instagram_token":{"state":"warn"`) {
+		t.Fatalf("config: %s", rr.Body)
 	}
 }

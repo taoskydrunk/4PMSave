@@ -33,6 +33,9 @@ type InstagramGraph struct {
 	// MaxPages caps API calls per edge per sync (each page is one call, up to
 	// 50 posts) to stay well under Meta's ~200 calls/hour limit.
 	MaxPages int
+	// Tokens, when set, supplies the token (auto-refreshed) instead of Token
+	// and hears when Meta rejects it.
+	Tokens *InstagramTokens
 
 	mu   sync.Mutex
 	tags map[string]string // hashtag -> id: a lookup counts against the 30-per-week quota
@@ -63,7 +66,7 @@ func (g *InstagramGraph) Platform() string { return "instagram" }
 var ErrHashtagOnly = errors.New("instagram: the official API only searches #hashtags (one word, no spaces or emoji)")
 
 func (g *InstagramGraph) Search(ctx context.Context, query string, limit int) ([]db.Item, error) {
-	if g.Token == "" || g.UserID == "" {
+	if g.token() == "" || g.UserID == "" {
 		return nil, errors.New("instagram: set INSTAGRAM_TOKEN and INSTAGRAM_USER_ID in .env")
 	}
 	tag := strings.TrimPrefix(strings.TrimSpace(query), "#")
@@ -142,13 +145,20 @@ func (g *InstagramGraph) hashtagID(ctx context.Context, tag string) (string, err
 	return res.Data[0].ID, nil
 }
 
+func (g *InstagramGraph) token() string {
+	if g.Tokens != nil {
+		return g.Tokens.Token()
+	}
+	return g.Token
+}
+
 // get calls the API with the token in a header, so it never lands in logs.
 func (g *InstagramGraph) get(ctx context.Context, u string, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+g.Token)
+	req.Header.Set("Authorization", "Bearer "+g.token())
 	resp, err := g.Client.Do(req)
 	if err != nil {
 		return fmt.Errorf("instagram: %w", err)
@@ -172,6 +182,9 @@ func (g *InstagramGraph) get(ctx context.Context, u string, out any) error {
 		}
 		switch e.Error.Code {
 		case 190:
+			if g.Tokens != nil {
+				g.Tokens.MarkExpired(msg)
+			}
 			msg += " (token expired or invalid: make a new INSTAGRAM_TOKEN)"
 		case 10, 200:
 			msg += " (the Meta app lacks permission: Instagram Public Content Access may need App Review)"
