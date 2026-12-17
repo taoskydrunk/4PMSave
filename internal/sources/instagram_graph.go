@@ -26,6 +26,13 @@ type InstagramGraph struct {
 	UserID  string // the Business/Creator account's Instagram user id
 	BaseURL string // https://graph.facebook.com/v22.0
 	Client  *http.Client
+	// Edges are the hashtag feeds to read: recent_media (posts from the last
+	// 24 hours, newest first) and/or top_media (the most popular posts, any age).
+	// Each edge returns up to limit posts.
+	Edges []string
+	// MaxPages caps API calls per edge per sync (each page is one call, up to
+	// 50 posts) to stay well under Meta's ~200 calls/hour limit.
+	MaxPages int
 
 	mu   sync.Mutex
 	tags map[string]string // hashtag -> id: a lookup counts against the 30-per-week quota
@@ -33,7 +40,21 @@ type InstagramGraph struct {
 
 func NewInstagramGraph(token, userID, version string) *InstagramGraph {
 	return &InstagramGraph{Token: token, UserID: userID, BaseURL: "https://graph.facebook.com/" + version,
-		Client: &http.Client{Timeout: time.Minute}, tags: map[string]string{}}
+		Client: &http.Client{Timeout: time.Minute}, tags: map[string]string{},
+		Edges: []string{"recent_media"}, MaxPages: 10}
+}
+
+// InstagramEdges turns INSTAGRAM_MEDIA (recent, top or both) into Graph API edges.
+func InstagramEdges(mode string) ([]string, error) {
+	switch mode {
+	case "", "recent":
+		return []string{"recent_media"}, nil
+	case "top":
+		return []string{"top_media"}, nil
+	case "both":
+		return []string{"recent_media", "top_media"}, nil
+	}
+	return nil, fmt.Errorf("INSTAGRAM_MEDIA must be recent, top or both")
 }
 
 func (g *InstagramGraph) Platform() string { return "instagram" }
@@ -53,15 +74,29 @@ func (g *InstagramGraph) Search(ctx context.Context, query string, limit int) ([
 	if err != nil {
 		return nil, err
 	}
+	var items []db.Item
+	seen := map[string]bool{}
+	for _, edge := range g.Edges {
+		got, err := g.edge(ctx, id, edge, limit, seen)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, got...)
+	}
+	return items, nil
+}
+
+// edge reads one hashtag feed page by page until it has limit posts, the feed
+// ends or MaxPages calls were made. seen drops posts already in another feed.
+func (g *InstagramGraph) edge(ctx context.Context, id, edge string, limit int, seen map[string]bool) ([]db.Item, error) {
 	q := url.Values{
 		"user_id": {g.UserID},
 		"fields":  {"id,media_type,media_url,permalink,timestamp,caption,children{media_type,media_url}"},
 		"limit":   {strconv.Itoa(min(limit, 50))},
 	}
-	next := g.BaseURL + "/" + url.PathEscape(id) + "/recent_media?" + q.Encode()
+	next := g.BaseURL + "/" + url.PathEscape(id) + "/" + edge + "?" + q.Encode()
 	var items []db.Item
-	seen := map[string]bool{}
-	for next != "" && len(items) < limit {
+	for pages := 0; next != "" && len(items) < limit && (g.MaxPages <= 0 || pages < g.MaxPages); pages++ {
 		var page struct {
 			Data   []igMedia `json:"data"`
 			Paging struct {
@@ -72,15 +107,12 @@ func (g *InstagramGraph) Search(ctx context.Context, query string, limit int) ([
 			return nil, err
 		}
 		for _, m := range page.Data {
-			if it, ok := m.item(); ok && !seen[it.ExternalID] {
+			if it, ok := m.item(); ok && !seen[it.ExternalID] && len(items) < limit {
 				seen[it.ExternalID] = true
 				items = append(items, it)
 			}
 		}
 		next = page.Paging.Next
-	}
-	if len(items) > limit {
-		items = items[:limit]
 	}
 	return items, nil
 }

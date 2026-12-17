@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -108,9 +109,15 @@ func main() {
 	case cfg.InstagramToken == "" || cfg.InstagramUserID == "":
 		log.Printf("Instagram sync: off (set INSTAGRAM_TOKEN and INSTAGRAM_USER_ID)")
 	default:
-		srcs["instagram"] = sources.NewInstagramGraph(cfg.InstagramToken, cfg.InstagramUserID, cfg.InstagramVersion)
+		ig := sources.NewInstagramGraph(cfg.InstagramToken, cfg.InstagramUserID, cfg.InstagramVersion)
+		edges, err := sources.InstagramEdges(cfg.InstagramMedia)
+		if err != nil {
+			log.Fatal(err)
+		}
+		ig.Edges, ig.MaxPages = edges, cfg.InstagramMaxPages
+		srcs["instagram"] = ig
 		syncPlatforms = append(syncPlatforms, "instagram")
-		log.Printf("Instagram sync: on, Graph API %s (hashtags only)", cfg.InstagramVersion)
+		log.Printf("Instagram sync: on, Graph API %s (hashtags only, %s, up to %d pages each)", cfg.InstagramVersion, strings.Join(edges, "+"), cfg.InstagramMaxPages)
 	}
 	if len(syncPlatforms) == 0 {
 		log.Printf("WARNING: no platform syncs; set TIKTOK_ENABLED, FACEBOOK_ENABLED or INSTAGRAM_ENABLED to true in .env")
