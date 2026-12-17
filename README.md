@@ -44,7 +44,10 @@ make run            # = docker compose up -d --wait แล้ว go run ./cmd/4p
   - ใช้ร่วมกับ `TIKTOK_SOURCE=apify` ไม่ได้ แอปจะไม่ยอมเริ่ม
 - **Facebook (ปิดอยู่โดยค่าเริ่มต้น เปิดด้วย `FACEBOOK_ENABLED=true`):** ใช้ Apify actor `scraper_one~facebook-posts-search` (ราว $2 ต่อ 1,000 โพสต์) ทุกรอบ sync เสียเครดิต จึงควรตั้ง "ครั้งละ" ให้น้อยและความถี่ให้ห่าง เปลี่ยน actor ได้ด้วย `APIFY_FACEBOOK_ACTOR` / `APIFY_FACEBOOK_INPUT`
 - **ดาวน์โหลด:** วิดีโอใช้ `yt-dlp` โพสต์รูปโหลดจากลิงก์ตรง (หรือ `gallery-dl`) ไฟล์อยู่ที่ `~/Downloads/4PMSave/<platform>/` ถ้าดาวน์โหลดเริ่มพัง ลอง `brew upgrade yt-dlp gallery-dl`
-- **ดาวน์โหลดอัตโนมัติ:** เปิดได้ทีละรายการติดตาม ระวังพื้นที่ดิสก์
+- **ดาวน์โหลดอัตโนมัติ:** เปิดได้ทีละรายการติดตาม ทุกครั้งที่ sync แอปจะโหลดโพสต์ที่ตรงกฎให้เอง ระวังพื้นที่ดิสก์
+  - กฎ: ประเภท (ทุกประเภท / เฉพาะวิดีโอ / เฉพาะรูป) และอายุโพสต์ (เช่น ไม่เกิน 7 วัน) โพสต์ที่ไม่มีวันที่จะถูกโหลดด้วย
+  - ไฟล์ที่โหลดแล้วไม่โหลดซ้ำ ไฟล์ที่ล้มเหลวจะลองใหม่ใน sync รอบถัดไป (ได้ลิงก์ใหม่มาด้วย)
+  - ประวัติ sync แสดงจำนวนที่โหลดเองในแต่ละรอบ
 
 ## Instagram (Graph API ทางการ)
 
@@ -63,6 +66,12 @@ make run            # = docker compose up -d --wait แล้ว go run ./cmd/4p
 3. ใน [Graph API Explorer](https://developers.facebook.com/tools/explorer/) เลือก app ของคุณ ขอสิทธิ์ `instagram_basic`, `pages_show_list` และ `pages_read_engagement` แล้วกด Generate Access Token จากนั้นแปลงเป็น long-lived token (อายุราว 60 วัน)
 4. หา Instagram user id: เรียก `me/accounts?fields=instagram_business_account` ใน Explorer แล้วใช้ค่า `instagram_business_account.id`
 5. ใส่ใน `.env`: `INSTAGRAM_ENABLED=true`, `INSTAGRAM_TOKEN=...`, `INSTAGRAM_USER_ID=...` แล้วรีสตาร์ท
+
+### อายุ token
+
+- แอปตรวจ token ตอนเปิดและทุก 6 ชม. (ผ่าน `debug_token`) ถ้าเหลือไม่ถึง `INSTAGRAM_TOKEN_WARN_DAYS` วัน (ค่าเริ่มต้น 7) หรือหมดแล้ว จะมีแถบเตือนด้านบนหน้าเว็บ ถ้า sync เจอ token ถูกปฏิเสธ แถบจะขึ้นทันที
+- **ต่ออายุอัตโนมัติ:** ใส่ `INSTAGRAM_APP_ID` และ `INSTAGRAM_APP_SECRET` (App settings > Basic) เมื่อ token เหลือไม่ถึง 20 วัน แอปจะแลก token ใหม่ (`fb_exchange_token`) เก็บไว้ที่ `DATA_DIR/instagram-token.json` (สิทธิ์ 0600) โดยไม่แก้ `.env` ถ้าใส่ token ใหม่ใน `.env` เอง แอปจะใช้ตัวใน `.env`
+- ข้อจำกัดของ Meta: ต่ออายุได้เฉพาะ token ที่ยังไม่หมด และ "สิทธิ์เข้าถึงข้อมูล" (data access) มีอายุ 90 วันนับจากที่ล็อกอินกด Generate token ต่ออายุอัตโนมัติไม่ได้ ใกล้ครบแอปจะเตือนให้สร้าง token ใหม่ใน Graph API Explorer
 
 ถ้า sync แล้วเจอ error เรื่อง permission แปลว่า app ต้องได้สิทธิ์ "Instagram Public Content Access" ซึ่งเอกสาร Meta ระบุว่าต้องผ่าน App Review และยืนยันธุรกิจ ถ้า token หมดอายุ error จะบอกให้สร้างใหม่
 
@@ -91,11 +100,16 @@ internal/server/      JSON API และหน้าเว็บ (HTML/JS ที
 | Method | Path | หน้าที่ |
 |---|---|---|
 | GET | `/api/items?q=%23cat&platform=tiktok&watch=1&status=saved&new=1&sort=oldest` | ค้นจากฐานข้อมูล (บอกด้วยว่าคำนี้ติดตามอยู่หรือไม่) |
+| | `&author=alice&from=2026-12-01&to=2026-12-31&label=3` | กรองผู้โพสต์ (ตรงตัว ไม่สนตัวพิมพ์), ช่วงวันที่โพสต์ (รวมวันสุดท้าย, เวลาเครื่อง), ป้าย (`label=none` = ยังไม่มีป้าย) |
+| POST / DELETE | `/api/items/{id}/labels` (`{"name"}`), `/api/items/{id}/labels/{label}` | ติดป้าย (สร้างป้ายใหม่ให้ถ้ายังไม่มี) / เอาป้ายออก |
+| GET / POST | `/api/labels` | ป้ายทั้งหมดพร้อมจำนวนคลิป / สร้างป้าย |
+| PATCH / DELETE | `/api/labels/{id}` | เปลี่ยนชื่อ / ลบป้าย (คลิปและไฟล์ยังอยู่) |
+| GET | `/api/authors?platform=&saved=1` | ชื่อผู้โพสต์สำหรับช่องกรอง |
 | GET | `/api/items/{id}/thumb` | รูปปก (ไฟล์ในเครื่อง หรือ redirect ไปลิงก์เดิม) |
 | POST | `/api/items/{id}/save` | สั่งบันทึกลงเครื่อง |
 | GET | `/api/saves/{id}` | สถานะการบันทึก |
 | GET | `/api/saves/{id}/files`, `/files/{n}` | ไฟล์ที่ดาวน์โหลดแล้ว (เฉพาะใน DOWNLOAD_DIR) |
-| GET / POST | `/api/watches` | รายการติดตาม / เพิ่ม (`{"platforms":[] = ทุกแพลตฟอร์ม,"query","interval_minutes","max_items","auto_download","sync_now"}`) |
+| GET / POST | `/api/watches` | รายการติดตาม / เพิ่ม (`{"platforms":[] = ทุกแพลตฟอร์ม,"query","interval_minutes","max_items","auto_download","auto_media":"all\|video\|image","auto_max_age_days":0 = ไม่จำกัด,"sync_now"}`) |
 | PATCH / DELETE | `/api/watches/{id}` | แก้ความถี่ จำนวน เปิดปิด / เลิกติดตาม (โพสต์ที่เก็บแล้วยังอยู่) |
 | POST | `/api/watches/{id}/sync` | sync ตอนนี้ |
 | GET | `/api/watches/{id}/runs` | ประวัติ sync 20 รอบล่าสุด |

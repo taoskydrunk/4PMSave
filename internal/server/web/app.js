@@ -83,7 +83,17 @@ function renderCard(item, local) {
     a.href = item.url;
     if (item.has_thumb || item.thumb_url) img.src = `/api/items/${item.id}/thumb`; else img.remove();
   }
-  card.querySelector(".author").textContent = item.author ? "@" + item.author : "";
+  const author = card.querySelector(".author");
+  if (item.author) {
+    author.textContent = "@" + item.author;
+    author.className = "author link";
+    author.title = "ดูเฉพาะโพสต์ของ @" + item.author;
+    author.onclick = () => {
+      if (local) { $("#library-author").value = item.author; loadLibrary(); }
+      else { $("#author").value = item.author; doSearch(); }
+    };
+  }
+  renderLabels(card, item, local);
   const t = card.querySelector("time");
   t.textContent = fmtDate(item.posted_at);
   t.dateTime = item.posted_at || "";
@@ -133,6 +143,75 @@ function refreshCurrent() {
   if (!$("#library-view").hidden) loadLibrary(); else doSearch();
 }
 
+// labels: chips on every card; the library can add and remove them
+function renderLabels(card, item, editable) {
+  const box = card.querySelector(".labels");
+  const update = async (req) => {
+    try {
+      Object.assign(item, await req);
+      renderLabels(card, item, editable);
+      loadLabels();
+    } catch (e) { card.querySelector(".err").textContent = e.message; }
+  };
+  box.replaceChildren(...item.labels.map((l) => {
+    const chip = document.createElement("button");
+    chip.className = "chip";
+    chip.title = "ดูคลิปที่มีป้ายนี้";
+    chip.textContent = l.name;
+    chip.onclick = () => { $("#library-label").value = l.id; show("library"); };
+    if (editable) {
+      const x = document.createElement("span");
+      x.className = "x";
+      x.textContent = "✕";
+      x.title = "เอาป้ายออก";
+      x.onclick = (e) => { e.stopPropagation(); update(api(`/api/items/${item.id}/labels/${l.id}`, { method: "DELETE" })); };
+      chip.append(x);
+    }
+    return chip;
+  }));
+  if (!editable) return;
+  const add = document.createElement("input");
+  add.className = "label-add";
+  add.placeholder = "+ ป้าย";
+  add.setAttribute("list", "label-list");
+  add.onkeydown = (e) => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    const name = add.value.trim();
+    if (name) update(post(`/api/items/${item.id}/labels`, { name }));
+  };
+  box.append(add);
+}
+
+async function loadLabels() {
+  const { labels } = await api("/api/labels");
+  const sel = $("#library-label");
+  const cur = sel.value;
+  sel.replaceChildren(new Option("ทุกป้าย", ""), new Option("ยังไม่มีป้าย", "none"),
+    ...labels.map((l) => new Option(`${l.name} (${l.count})`, l.id)));
+  sel.value = [...sel.options].some((o) => o.value === cur) ? cur : "";
+  $("#label-list").replaceChildren(...labels.map((l) => new Option(l.name)));
+  $("#label-tools").hidden = !+sel.value;
+  return labels;
+}
+
+async function loadAuthors(list, platform, saved) {
+  try {
+    const { authors } = await api("/api/authors?" + new URLSearchParams({ platform, saved: saved ? "1" : "" }));
+    $(list).replaceChildren(...authors.map((a) => new Option(a)));
+  } catch { /* suggestions only */ }
+}
+
+// date and author filters shared by search and library
+function filterParams(params, prefix) {
+  const author = $(`#${prefix}author`).value.trim().replace(/^@/, "");
+  if (author) params.set("author", author);
+  const from = $(`#${prefix}from`).value, to = $(`#${prefix}to`).value;
+  if (from) params.set("from", from);
+  if (to) params.set("to", to);
+  return params;
+}
+
 function render(grid, items, local = false) {
   grid.replaceChildren(...items.map((it) => renderCard(it, local)));
 }
@@ -144,7 +223,7 @@ async function doSearch(ev) {
   const msg = $("#search-msg");
   const q = $("#q").value.trim();
   const platform = $("#platform").value;
-  const params = new URLSearchParams({ q, platform, sort: $("#search-sort").value });
+  const params = filterParams(new URLSearchParams({ q, platform, sort: $("#search-sort").value }), "");
   if ($("#only-new").checked) params.set("new", "1");
   if ($("#split-dups").checked) params.set("dups", "split");
   try {
@@ -336,7 +415,7 @@ function watchRow(ws) {
   for (const p of missing) {
     statuses.append(button(`+ ${p}`, async (e) => {
       e.target.disabled = true;
-      await post("/api/watches", { platforms: [p], query, interval_minutes: ws[0].interval_minutes, max_items: ws[0].max_items, auto_download: ws[0].auto_download, sync_now: true });
+      await post("/api/watches", { platforms: [p], query, interval_minutes: ws[0].interval_minutes, max_items: ws[0].max_items, auto_download: ws[0].auto_download, auto_media: ws[0].auto_media, auto_max_age_days: ws[0].auto_max_age_days, sync_now: true });
       loadWatches();
     }, "small"));
   }
@@ -360,7 +439,7 @@ function watchRow(ws) {
     cell(interval),
     cell(span(`${items}`), fresh ? span(`ใหม่ ${fresh}`, "sub") : ""),
     cell(span(next ? until(next) : "ปิดอยู่", "sub")),
-    cell(toggle(ws.some((w) => w.auto_download), (v) => patchAll({ auto_download: v })), span(mixed("auto_download"), "sub")),
+    autoCell(ws, patchAll, mixed),
     cell(toggle(ws.some((w) => w.enabled), (v) => patchAll({ enabled: v })), span(mixed("enabled"), "sub")),
     cell(
       syncBtn,
@@ -375,13 +454,41 @@ function watchRow(ws) {
   return tr;
 }
 
+const AUTO_MEDIA = [["all", "ทุกประเภท"], ["video", "เฉพาะวิดีโอ"], ["image", "เฉพาะรูป"]];
+const AUTO_AGE = [[0, "ทุกอายุโพสต์"], [1, "ไม่เกิน 1 วัน"], [3, "ไม่เกิน 3 วัน"], [7, "ไม่เกิน 7 วัน"], [30, "ไม่เกิน 30 วัน"]];
+
+// a select for one auto-download rule; platforms with different values show "ต่างกัน"
+function ruleSelect(ws, key, choices, onpick) {
+  const sel = document.createElement("select");
+  sel.className = "small";
+  for (const [v, t] of choices) sel.append(new Option(t, v));
+  for (const w of ws) if (![...sel.options].some((o) => o.value === String(w[key]))) sel.append(new Option(`${w[key]} วัน`, w[key]));
+  if (same(ws, key)) sel.value = String(ws[0][key]);
+  else { sel.prepend(new Option("ต่างกัน", "")); sel.value = ""; }
+  sel.onchange = () => sel.value !== "" && onpick(sel.value);
+  return sel;
+}
+
+// auto-download: on/off plus its rules (media type, post age)
+function autoCell(ws, patchAll, mixed) {
+  const on = ws.some((w) => w.auto_download);
+  const td = cell(toggle(on, (v) => patchAll({ auto_download: v })), span(mixed("auto_download"), "sub"));
+  if (on) {
+    td.append(
+      ruleSelect(ws, "auto_media", AUTO_MEDIA, (v) => patchAll({ auto_media: v })),
+      ruleSelect(ws, "auto_max_age_days", AUTO_AGE, (v) => patchAll({ auto_max_age_days: +v })),
+    );
+  }
+  return td;
+}
+
 async function showRuns(ws) {
   const all = await Promise.all(ws.map(async (w) => (await api(`/api/watches/${w.id}/runs`)).runs.map((r) => ({ ...r, platform: w.platform }))));
   const runs = all.flat().sort((a, b) => b.started_at.localeCompare(a.started_at)).slice(0, 30);
   $("#runs-title").textContent = `ประวัติ sync: ${ws[0].query}`;
   $("#runs-body").replaceChildren(...runs.map((r) => {
     const tr = document.createElement("tr");
-    tr.append(cell(fmtDate(r.started_at)), cell(r.platform), cell(span(WSTATUS[r.status] || r.status, "st-" + r.status)), cell(String(r.found)), cell(String(r.new_count)), cell(span(r.error || "", "bad")));
+    tr.append(cell(fmtDate(r.started_at)), cell(r.platform), cell(span(WSTATUS[r.status] || r.status, "st-" + r.status)), cell(String(r.found)), cell(String(r.new_count)), cell(String(r.auto_queued || 0)), cell(span(r.error || "", "bad")));
     return tr;
   }));
   $("#runs-dialog").showModal();
@@ -429,7 +536,8 @@ async function addWatch(ev) {
     await post("/api/watches", {
       platforms, query: $("#w-query").value,
       interval_minutes: +$("#w-interval").value, max_items: +$("#w-max").value,
-      auto_download: $("#w-auto").checked, sync_now: true,
+      auto_download: $("#w-auto").checked, auto_media: $("#w-auto-media").value,
+      auto_max_age_days: +$("#w-auto-age").value, sync_now: true,
     });
     $("#w-query").value = "";
     loadWatches();
@@ -444,7 +552,11 @@ async function addWatch(ev) {
 async function loadLibrary(ev) {
   ev && ev.preventDefault();
   const msg = $("#library-msg");
-  const params = new URLSearchParams({ status: "saved", platform: $("#library-platform").value, q: $("#hashtag").value, sort: $("#library-sort").value });
+  const platform = $("#library-platform").value;
+  const label = $("#library-label").value;
+  const params = filterParams(new URLSearchParams({ status: "saved", platform, q: $("#hashtag").value, sort: $("#library-sort").value, label }), "library-");
+  $("#label-tools").hidden = !+label;
+  loadAuthors("#library-author-list", platform, true);
   try {
     const res = await api("/api/items?" + params);
     render($("#library-grid"), res.items, true);
@@ -503,7 +615,7 @@ function show(view) {
   document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.view === view));
   for (const v of ["search", "watches", "library"]) $(`#${v}-view`).hidden = v !== view;
   if (view === "watches") loadWatches(); else clearTimeout(watchTimer);
-  if (view === "library") loadLibrary();
+  if (view === "library") loadLabels().then(() => loadLibrary());
 }
 
 async function pollSaves() {
@@ -513,11 +625,52 @@ async function pollSaves() {
   }
 }
 
+// warns before INSTAGRAM_TOKEN expires; Instagram sync fails silently after that
+function renderTokenBanner(st) {
+  const b = $("#token-banner");
+  b.hidden = !st || st.state === "ok" || st.state === "unknown" && !st.checked_at;
+  if (b.hidden) return;
+  b.className = `banner token ${st.state}`;
+  b.textContent = (st.state === "expired" ? "⛔ " : "⚠️ ") + "Instagram: " + st.message;
+}
+
+async function pollToken() {
+  try {
+    renderTokenBanner((await api("/api/config")).instagram_token);
+  } catch {}
+}
+
 async function init() {
   document.querySelectorAll(".tab").forEach((t) => (t.onclick = () => show(t.dataset.view)));
   $("#search-form").onsubmit = doSearch;
   $("#watch-form").onsubmit = addWatch;
+  $("#w-auto").onchange = () => ($("#w-auto-rules").hidden = !$("#w-auto").checked);
   $("#library-form").onsubmit = loadLibrary;
+  $("#library-label").onchange = loadLibrary;
+  $("#platform").onchange = () => loadAuthors("#author-list", $("#platform").value, false);
+  for (const [form, prefix, run] of [["#search-form", "", doSearch], ["#library-form", "library-", loadLibrary]]) {
+    $(form + " .clear-filters").onclick = () => {
+      for (const f of ["author", "from", "to"]) $(`#${prefix}${f}`).value = "";
+      if (prefix) $("#library-label").value = "";
+      run();
+    };
+  }
+  $("#label-rename").onclick = async () => {
+    const sel = $("#library-label");
+    const old = sel.selectedOptions[0].text.replace(/ \(\d+\)$/, "");
+    const name = prompt("ชื่อป้ายใหม่", old);
+    if (!name || name.trim() === old) return;
+    try { await post(`/api/labels/${sel.value}`, { name }, "PATCH"); await loadLabels(); loadLibrary(); }
+    catch (e) { $("#library-msg").className = "msg error"; $("#library-msg").textContent = e.message; }
+  };
+  $("#label-delete").onclick = async () => {
+    const sel = $("#library-label");
+    if (!confirm(`ลบป้าย “${sel.selectedOptions[0].text}”? (คลิปและไฟล์ยังอยู่ แค่เอาป้ายออก)`)) return;
+    await api(`/api/labels/${sel.value}`, { method: "DELETE" });
+    sel.value = "";
+    await loadLabels();
+    loadLibrary();
+  };
   $("#viewer-close").onclick = closeViewer;
   $("#viewer").onclick = (e) => { if (e.target.id === "viewer") closeViewer(); };
   document.addEventListener("keydown", (e) => {
@@ -532,7 +685,11 @@ async function init() {
     for (const sel of ["#platform", "#library-platform"]) $(sel).append(new Option(p, p));
   }
   renderPlatformChecks();
+  loadAuthors("#author-list", "", false);
+  loadLabels().catch(() => {});
   $("#footer").textContent = `ไฟล์จะถูกบันทึกที่ ${cfg.download_dir}`;
+  renderTokenBanner(cfg.instagram_token);
+  setInterval(pollToken, 10 * 60 * 1000);
   setInterval(pollSaves, 2000);
   doSearch();
 }

@@ -15,6 +15,7 @@
     <button class="tab" data-view="library">คลังที่บันทึก</button>
   </nav>
 </header>
+<div id="token-banner" class="banner token" hidden></div>
 
 <section id="search-view">
   <form id="search-form">
@@ -27,6 +28,12 @@
     <label class="check"><input type="checkbox" id="only-new"> เฉพาะที่เจอใหม่ (24 ชม.)</label>
     <label class="check" title="คลิปเดียวกันที่ลงหลายแพลตฟอร์มจะรวมเป็นการ์ดเดียว ติ๊กเพื่อแสดงแยก"><input type="checkbox" id="split-dups"> แยกโพสต์ซ้ำ</label>
     <button type="submit">ค้นหา</button>
+    <div class="filters">
+      <input id="author" class="author-input" list="author-list" placeholder="@ผู้โพสต์" autocomplete="off">
+      <label>โพสต์ตั้งแต่ <input type="date" id="from"></label>
+      <label>ถึง <input type="date" id="to"></label>
+      <button type="button" class="clear-filters">ล้างตัวกรอง</button>
+    </div>
   </form>
   <div id="watch-banner" class="banner" hidden></div>
   <p id="search-msg" class="msg"></p>
@@ -46,6 +53,20 @@
     </select></label>
     <label>ครั้งละ <input id="w-max" type="number" min="1" max="500" value="30"> โพสต์</label>
     <label class="check"><input type="checkbox" id="w-auto"> ดาวน์โหลดอัตโนมัติ</label>
+    <span id="w-auto-rules" class="checks" hidden>
+      <select id="w-auto-media" title="ประเภทที่จะโหลดเอง">
+        <option value="all">ทุกประเภท</option>
+        <option value="video">เฉพาะวิดีโอ</option>
+        <option value="image">เฉพาะรูป</option>
+      </select>
+      <select id="w-auto-age" title="โหลดเฉพาะโพสต์ที่ใหม่กว่านี้">
+        <option value="0">ทุกอายุโพสต์</option>
+        <option value="1">โพสต์ไม่เกิน 1 วัน</option>
+        <option value="3">ไม่เกิน 3 วัน</option>
+        <option value="7">ไม่เกิน 7 วัน</option>
+        <option value="30">ไม่เกิน 30 วัน</option>
+      </select>
+    </span>
     <button type="submit">ติดตาม + sync เลย</button>
   </form>
   <p id="watch-msg" class="msg"></p>
@@ -63,11 +84,26 @@
       <option value="newest">ใหม่สุดก่อน</option>
       <option value="oldest">เก่าสุดก่อน</option>
     </select>
+    <select id="library-label" title="ป้าย"><option value="">ทุกป้าย</option><option value="none">ยังไม่มีป้าย</option></select>
     <button type="submit">กรอง</button>
+    <span id="label-tools" hidden>
+      <button type="button" id="label-rename" class="small">เปลี่ยนชื่อป้าย</button>
+      <button type="button" id="label-delete" class="small">ลบป้าย</button>
+    </span>
+    <div class="filters">
+      <input id="library-author" class="author-input" list="library-author-list" placeholder="@ผู้โพสต์" autocomplete="off">
+      <label>โพสต์ตั้งแต่ <input type="date" id="library-from"></label>
+      <label>ถึง <input type="date" id="library-to"></label>
+      <button type="button" class="clear-filters">ล้างตัวกรอง</button>
+    </div>
   </form>
   <p id="library-msg" class="msg"></p>
   <div id="library-grid" class="grid"></div>
 </section>
+
+<datalist id="author-list"></datalist>
+<datalist id="library-author-list"></datalist>
+<datalist id="label-list"></datalist>
 
 <footer id="footer"></footer>
 
@@ -83,7 +119,7 @@
 
 <dialog id="runs-dialog">
   <h3 id="runs-title"></h3>
-  <table><thead><tr><th>เริ่ม</th><th>แพลตฟอร์ม</th><th>สถานะ</th><th>เจอ</th><th>ใหม่</th><th>error</th></tr></thead><tbody id="runs-body"></tbody></table>
+  <table><thead><tr><th>เริ่ม</th><th>แพลตฟอร์ม</th><th>สถานะ</th><th>เจอ</th><th>ใหม่</th><th>โหลดเอง</th><th>error</th></tr></thead><tbody id="runs-body"></tbody></table>
   <form method="dialog"><button>ปิด</button></form>
 </dialog>
 
@@ -94,6 +130,7 @@
       <div class="meta"><span class="author"></span><time></time></div>
       <p class="caption"></p>
       <div class="tags"></div>
+      <div class="labels"></div>
       <p class="also" hidden></p>
       <div class="actions"><span class="badge"></span><button class="save">บันทึกลงเครื่อง</button></div>
       <p class="err"></p>

@@ -14,8 +14,10 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/taoskydrunk/4pmsave/internal/db"
+	"github.com/taoskydrunk/4pmsave/internal/sources"
 )
 
 //go:embed web
@@ -42,6 +44,9 @@ type Server struct {
 	Downloads   Enqueuer
 	DownloadDir string
 	ThumbDir    string
+	// InstagramToken reports whether INSTAGRAM_TOKEN is close to expiring;
+	// nil when Instagram sync is off.
+	InstagramToken interface{ Status() sources.TokenStatus }
 }
 
 func (s *Server) Handler() http.Handler {
@@ -54,6 +59,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/saves/{id}", s.getSave)
 	mux.HandleFunc("GET /api/saves/{id}/files", s.listFiles)
 	mux.HandleFunc("GET /api/saves/{id}/files/{n}", s.serveFile)
+	mux.HandleFunc("POST /api/items/{id}/labels", s.addItemLabel)
+	mux.HandleFunc("DELETE /api/items/{id}/labels/{label}", s.removeItemLabel)
+	mux.HandleFunc("GET /api/labels", s.listLabels)
+	mux.HandleFunc("POST /api/labels", s.createLabel)
+	mux.HandleFunc("PATCH /api/labels/{id}", s.renameLabel)
+	mux.HandleFunc("DELETE /api/labels/{id}", s.deleteLabel)
+	mux.HandleFunc("GET /api/authors", s.authors)
 	mux.HandleFunc("GET /api/watches", s.listWatches)
 	mux.HandleFunc("POST /api/watches", s.createWatch)
 	mux.HandleFunc("PATCH /api/watches/{id}", s.updateWatch)
@@ -66,7 +78,11 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) config(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"platforms": s.Platforms, "sync_platforms": s.syncPlatforms(), "download_dir": s.DownloadDir})
+	resp := map[string]any{"platforms": s.Platforms, "sync_platforms": s.syncPlatforms(), "download_dir": s.DownloadDir}
+	if s.InstagramToken != nil {
+		resp["instagram_token"] = s.InstagramToken.Status()
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) syncPlatforms() []string {
@@ -85,8 +101,27 @@ func (s *Server) items(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	f := db.ItemFilter{
 		Query: q.Get("q"), Platform: q.Get("platform"), WatchID: watchID, Status: q.Get("status"),
-		OnlyNew: q.Get("new") == "1", Sort: q.Get("sort"), Limit: limit,
+		OnlyNew: q.Get("new") == "1", Sort: q.Get("sort"), Limit: limit, Author: q.Get("author"),
 		SplitDups: q.Get("dups") == "split",
+	}
+	var err error
+	if f.From, err = parseDay(q.Get("from"), 0); err != nil {
+		writeErr(w, http.StatusBadRequest, "วันที่เริ่มไม่ถูกต้อง (ใช้ YYYY-MM-DD)")
+		return
+	}
+	if f.To, err = parseDay(q.Get("to"), 1); err != nil { // "to" includes the whole day
+		writeErr(w, http.StatusBadRequest, "วันที่สิ้นสุดไม่ถูกต้อง (ใช้ YYYY-MM-DD)")
+		return
+	}
+	switch l := q.Get("label"); l {
+	case "":
+	case "none":
+		f.NoLabel = true
+	default:
+		if f.LabelID, err = strconv.ParseInt(l, 10, 64); err != nil {
+			writeErr(w, http.StatusBadRequest, "bad label")
+			return
+		}
 	}
 	items, err := s.DB.Items(r.Context(), f)
 	if err != nil {
@@ -190,6 +225,8 @@ func (s *Server) createWatch(w http.ResponseWriter, r *http.Request) {
 		MaxItems        int      `json:"max_items"`
 		Enabled         *bool    `json:"enabled"`
 		AutoDownload    bool     `json:"auto_download"`
+		AutoMedia       string   `json:"auto_media"`
+		AutoMaxAgeDays  int      `json:"auto_max_age_days"`
 		SyncNow         bool     `json:"sync_now"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
@@ -236,11 +273,19 @@ func (s *Server) createWatch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "ความถี่ต้องไม่ต่ำกว่า 15 นาที และจำนวนโพสต์ต้องอยู่ระหว่าง 1–500")
 		return
 	}
+	if in.AutoMedia == "" {
+		in.AutoMedia = db.AutoMediaAll
+	}
+	if msg := checkAutoRules(&in.AutoMedia, &in.AutoMaxAgeDays); msg != "" {
+		writeErr(w, http.StatusBadRequest, msg)
+		return
+	}
 	enabled := in.Enabled == nil || *in.Enabled
 	created := []watchJSON{}
 	for _, p := range platforms {
 		wt, err := s.DB.CreateWatch(r.Context(), db.Watch{Platform: p, Query: in.Query, IntervalMinutes: in.IntervalMinutes,
-			MaxItems: in.MaxItems, Enabled: enabled, AutoDownload: in.AutoDownload})
+			MaxItems: in.MaxItems, Enabled: enabled, AutoDownload: in.AutoDownload,
+			AutoMedia: in.AutoMedia, AutoMaxAgeDays: in.AutoMaxAgeDays})
 		if errors.Is(err, db.ErrDuplicate) {
 			continue // already followed there: keep its own settings
 		}
@@ -278,6 +323,10 @@ func (s *Server) updateWatch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "ความถี่ต้องไม่ต่ำกว่า 15 นาที และจำนวนโพสต์ต้องอยู่ระหว่าง 1–500")
 		return
 	}
+	if msg := checkAutoRules(u.AutoMedia, u.AutoMaxAgeDays); msg != "" {
+		writeErr(w, http.StatusBadRequest, msg)
+		return
+	}
 	wt, err := s.DB.UpdateWatch(r.Context(), id, u)
 	if errors.Is(err, db.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, "watch not found")
@@ -288,6 +337,17 @@ func (s *Server) updateWatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.withQueued(wt))
+}
+
+// checkAutoRules validates the auto-download rules that are set (nil = unchanged).
+func checkAutoRules(media *string, maxAgeDays *int) string {
+	if media != nil && !slices.Contains([]string{db.AutoMediaAll, db.AutoMediaVideo, db.AutoMediaImage}, *media) {
+		return "auto_media ต้องเป็น all, video หรือ image"
+	}
+	if maxAgeDays != nil && (*maxAgeDays < 0 || *maxAgeDays > db.MaxAutoAgeDays) {
+		return "อายุโพสต์ต้องอยู่ระหว่าง 0–3650 วัน (0 = ไม่จำกัด)"
+	}
+	return ""
 }
 
 func (s *Server) deleteWatch(w http.ResponseWriter, r *http.Request) {
@@ -497,4 +557,16 @@ func kind(name string) string {
 func isHashtag(q string) bool {
 	tag := strings.TrimPrefix(strings.TrimSpace(q), "#")
 	return tag != "" && !strings.ContainsAny(tag, " \t#")
+}
+
+// parseDay reads YYYY-MM-DD as local midnight, plus addDays; "" gives the zero time.
+func parseDay(v string, addDays int) (time.Time, error) {
+	if v == "" {
+		return time.Time{}, nil
+	}
+	t, err := time.ParseInLocation(time.DateOnly, v, time.Local)
+	if err != nil {
+		return t, err
+	}
+	return t.AddDate(0, 0, addDays), nil
 }

@@ -54,6 +54,7 @@ type Item struct {
 	MediaURLs   []string  `json:"-"`         // direct image links, when the source gives them
 	FirstSeenAt time.Time `json:"first_seen_at"`
 	IsNew       bool      `json:"is_new"`
+	Labels      []Label   `json:"labels"`
 	Save        *Save     `json:"save,omitempty"`
 	DupOf       int64     `json:"dup_of,omitempty"`  // first post of the same clip on another platform
 	AlsoOn      []Alt     `json:"also_on,omitempty"` // other posts of the same clip, on merged cards
@@ -222,6 +223,10 @@ type ItemFilter struct {
 	WatchID  int64
 	Status   string // "" any, "saved" (downloaded), "unsaved", or a save status
 	OnlyNew  bool
+	Author   string    // exact poster name, case-insensitive; a leading @ is ignored
+	From, To time.Time // posted in [From, To); zero means open-ended
+	LabelID  int64     // items with this label; NoLabel picks items with none
+	NoLabel  bool
 	Sort     string // "newest" (default) or "oldest", by post date
 	Limit    int    // default 200
 	// SplitDups lists every post on its own; by default the same clip posted
@@ -261,6 +266,20 @@ func (d *DB) Items(ctx context.Context, f ItemFilter) ([]Item, error) {
 	default:
 		where = append(where, "s.status = "+arg(f.Status))
 	}
+	if a := strings.TrimPrefix(strings.TrimSpace(f.Author), "@"); a != "" {
+		where = append(where, "lower(m.author) = lower("+arg(a)+")")
+	}
+	if !f.From.IsZero() {
+		where = append(where, "m.posted_at >= "+arg(f.From))
+	}
+	if !f.To.IsZero() {
+		where = append(where, "m.posted_at < "+arg(f.To))
+	}
+	if f.LabelID != 0 {
+		where = append(where, "EXISTS (SELECT 1 FROM item_labels il WHERE il.item_id = m.id AND il.label_id = "+arg(f.LabelID)+")")
+	} else if f.NoLabel {
+		where = append(where, "NOT EXISTS (SELECT 1 FROM item_labels il WHERE il.item_id = m.id)")
+	}
 	if f.OnlyNew {
 		where = append(where, "m.first_seen_at > now() - "+arg(NewWindow.String())+"::interval")
 	}
@@ -286,7 +305,9 @@ func (d *DB) Items(ctx context.Context, f ItemFilter) ([]Item, error) {
 func (d *DB) queryItems(ctx context.Context, tail string, args ...any) ([]Item, error) {
 	q := `SELECT m.id, m.platform, m.external_id, m.url, m.media_type, m.caption, m.author, m.hashtags, m.posted_at,
 		m.thumb_url, m.thumb_path, m.media_urls, m.first_seen_at, COALESCE(m.dup_of, 0),
-		s.id, s.target, s.status, s.file_path, s.error, s.updated_at
+		s.id, s.target, s.status, s.file_path, s.error, s.updated_at,
+		ARRAY(SELECT l.id FROM item_labels il JOIN labels l ON l.id = il.label_id WHERE il.item_id = m.id ORDER BY lower(l.name)),
+		ARRAY(SELECT l.name FROM item_labels il JOIN labels l ON l.id = il.label_id WHERE il.item_id = m.id ORDER BY lower(l.name))
 		FROM media_items m
 		LEFT JOIN saves s ON s.item_id = m.id AND s.user_id = ` + fmt.Sprint(DefaultUserID) + ` AND s.target = '` + TargetLocal + `'
 		` + tail
@@ -303,15 +324,21 @@ func (d *DB) queryItems(ctx context.Context, tail string, args ...any) ([]Item, 
 		var sid *int64
 		var target, status, path, serr *string
 		var updated *time.Time
+		var labelIDs []int64
+		var labelNames []string
 		if err := rows.Scan(&it.ID, &it.Platform, &it.ExternalID, &it.URL, &it.MediaType, &it.Caption, &it.Author, &it.Hashtags, &posted,
 			&it.ThumbURL, &it.ThumbPath, &it.MediaURLs, &it.FirstSeenAt, &it.DupOf,
-			&sid, &target, &status, &path, &serr, &updated); err != nil {
+			&sid, &target, &status, &path, &serr, &updated, &labelIDs, &labelNames); err != nil {
 			return nil, err
 		}
 		if posted != nil {
 			it.PostedAt = *posted
 		}
 		it.HasThumb = it.ThumbPath != ""
+		it.Labels = make([]Label, len(labelIDs))
+		for i, id := range labelIDs {
+			it.Labels[i] = Label{ID: id, Name: labelNames[i]}
+		}
 		it.IsNew = now.Sub(it.FirstSeenAt) < NewWindow
 		if sid != nil {
 			it.Save = &Save{ID: *sid, ItemID: it.ID, Target: *target, Status: *status, FilePath: *path, Error: *serr, UpdatedAt: *updated}

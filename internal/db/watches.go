@@ -20,12 +20,39 @@ type Watch struct {
 	MaxItems        int        `json:"max_items"`
 	Enabled         bool       `json:"enabled"`
 	AutoDownload    bool       `json:"auto_download"`
+	AutoMedia       string     `json:"auto_media"`        // all | video | image
+	AutoMaxAgeDays  int        `json:"auto_max_age_days"` // 0 = any age
 	NextRunAt       time.Time  `json:"next_run_at"`
 	LastRunAt       *time.Time `json:"last_run_at"`
 	LastStatus      string     `json:"last_status"`
 	LastError       string     `json:"last_error,omitempty"`
 	ItemCount       int        `json:"item_count"`
 	NewCount        int        `json:"new_count"`
+}
+
+// Auto-download media rules.
+const (
+	AutoMediaAll   = "all"
+	AutoMediaVideo = "video"
+	AutoMediaImage = "image"
+)
+
+// MaxAutoAgeDays caps the post-age rule (about ten years).
+const MaxAutoAgeDays = 3650
+
+// WantsAuto reports whether the watch's auto-download rules take item at now.
+func (w Watch) WantsAuto(it Item, now time.Time) bool {
+	if !w.AutoDownload {
+		return false
+	}
+	if w.AutoMedia != "" && w.AutoMedia != AutoMediaAll && it.MediaType != w.AutoMedia {
+		return false
+	}
+	// a post without a date passes: better one file too many than a lost one
+	if w.AutoMaxAgeDays > 0 && !it.PostedAt.IsZero() && now.Sub(it.PostedAt) > time.Duration(w.AutoMaxAgeDays)*24*time.Hour {
+		return false
+	}
+	return true
 }
 
 type SyncRun struct {
@@ -36,18 +63,19 @@ type SyncRun struct {
 	Status     string     `json:"status"`
 	Found      int        `json:"found"`
 	NewCount   int        `json:"new_count"`
+	AutoQueued int        `json:"auto_queued"`
 	Error      string     `json:"error,omitempty"`
 }
 
 const watchCols = `w.id, w.platform, w.query, w.interval_minutes, w.max_items, w.enabled, w.auto_download,
-	w.next_run_at, w.last_run_at, w.last_status, w.last_error,
+	w.auto_media, w.auto_max_age_days, w.next_run_at, w.last_run_at, w.last_status, w.last_error,
 	(SELECT count(*) FROM watch_items wi WHERE wi.watch_id = w.id),
 	(SELECT count(*) FROM watch_items wi WHERE wi.watch_id = w.id AND wi.first_seen_at > now() - interval '24 hours')`
 
 func scanWatch(row pgx.Row) (Watch, error) {
 	var w Watch
 	err := row.Scan(&w.ID, &w.Platform, &w.Query, &w.IntervalMinutes, &w.MaxItems, &w.Enabled, &w.AutoDownload,
-		&w.NextRunAt, &w.LastRunAt, &w.LastStatus, &w.LastError, &w.ItemCount, &w.NewCount)
+		&w.AutoMedia, &w.AutoMaxAgeDays, &w.NextRunAt, &w.LastRunAt, &w.LastStatus, &w.LastError, &w.ItemCount, &w.NewCount)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return w, ErrNotFound
 	}
@@ -95,9 +123,13 @@ func (d *DB) FindWatches(ctx context.Context, query string) ([]Watch, error) {
 // CreateWatch adds a watch that is due immediately.
 func (d *DB) CreateWatch(ctx context.Context, w Watch) (Watch, error) {
 	var id int64
-	err := d.pool.QueryRow(ctx, `INSERT INTO watches (user_id, platform, query, interval_minutes, max_items, enabled, auto_download)
-		VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
-		DefaultUserID, w.Platform, strings.TrimSpace(w.Query), w.IntervalMinutes, w.MaxItems, w.Enabled, w.AutoDownload).Scan(&id)
+	if w.AutoMedia == "" {
+		w.AutoMedia = AutoMediaAll
+	}
+	err := d.pool.QueryRow(ctx, `INSERT INTO watches (user_id, platform, query, interval_minutes, max_items, enabled, auto_download, auto_media, auto_max_age_days)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+		DefaultUserID, w.Platform, strings.TrimSpace(w.Query), w.IntervalMinutes, w.MaxItems, w.Enabled, w.AutoDownload,
+		w.AutoMedia, w.AutoMaxAgeDays).Scan(&id)
 	if err != nil {
 		var pg *pgconn.PgError
 		if errors.As(err, &pg) && pg.Code == "23505" {
@@ -109,10 +141,12 @@ func (d *DB) CreateWatch(ctx context.Context, w Watch) (Watch, error) {
 }
 
 type WatchUpdate struct {
-	IntervalMinutes *int  `json:"interval_minutes"`
-	MaxItems        *int  `json:"max_items"`
-	Enabled         *bool `json:"enabled"`
-	AutoDownload    *bool `json:"auto_download"`
+	IntervalMinutes *int    `json:"interval_minutes"`
+	MaxItems        *int    `json:"max_items"`
+	Enabled         *bool   `json:"enabled"`
+	AutoDownload    *bool   `json:"auto_download"`
+	AutoMedia       *string `json:"auto_media"`
+	AutoMaxAgeDays  *int    `json:"auto_max_age_days"`
 }
 
 func (d *DB) UpdateWatch(ctx context.Context, id int64, u WatchUpdate) (Watch, error) {
@@ -120,8 +154,11 @@ func (d *DB) UpdateWatch(ctx context.Context, id int64, u WatchUpdate) (Watch, e
 		interval_minutes = COALESCE($2, interval_minutes),
 		max_items = COALESCE($3, max_items),
 		enabled = COALESCE($4, enabled),
-		auto_download = COALESCE($5, auto_download)
-		WHERE id=$1 AND user_id=$6`, id, u.IntervalMinutes, u.MaxItems, u.Enabled, u.AutoDownload, DefaultUserID)
+		auto_download = COALESCE($5, auto_download),
+		auto_media = COALESCE($7, auto_media),
+		auto_max_age_days = COALESCE($8, auto_max_age_days)
+		WHERE id=$1 AND user_id=$6`, id, u.IntervalMinutes, u.MaxItems, u.Enabled, u.AutoDownload, DefaultUserID,
+		u.AutoMedia, u.AutoMaxAgeDays)
 	if err != nil {
 		return Watch{}, err
 	}
@@ -203,6 +240,12 @@ func (d *DB) FinishRun(ctx context.Context, runID, watchID int64, itemIDs []int6
 	return newCount, err
 }
 
+// SetRunAutoQueued records how many downloads a run started by itself.
+func (d *DB) SetRunAutoQueued(ctx context.Context, runID int64, n int) error {
+	_, err := d.pool.Exec(ctx, `UPDATE sync_runs SET auto_queued=$2 WHERE id=$1`, runID, n)
+	return err
+}
+
 // ResetRunning clears runs left "running" by a crash so they can run again.
 func (d *DB) ResetRunning(ctx context.Context) error {
 	_, err := d.pool.Exec(ctx, `UPDATE sync_runs SET status='failed', error='interrupted', finished_at=now() WHERE status='running'`)
@@ -213,14 +256,14 @@ func (d *DB) ResetRunning(ctx context.Context) error {
 }
 
 func (d *DB) ListRuns(ctx context.Context, watchID int64, limit int) ([]SyncRun, error) {
-	rows, err := d.pool.Query(ctx, `SELECT id, watch_id, started_at, finished_at, status, found, new_count, error
+	rows, err := d.pool.Query(ctx, `SELECT id, watch_id, started_at, finished_at, status, found, new_count, auto_queued, error
 		FROM sync_runs WHERE watch_id=$1 ORDER BY started_at DESC LIMIT $2`, watchID, limit)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (SyncRun, error) {
 		var s SyncRun
-		err := r.Scan(&s.ID, &s.WatchID, &s.StartedAt, &s.FinishedAt, &s.Status, &s.Found, &s.NewCount, &s.Error)
+		err := r.Scan(&s.ID, &s.WatchID, &s.StartedAt, &s.FinishedAt, &s.Status, &s.Found, &s.NewCount, &s.AutoQueued, &s.Error)
 		return s, err
 	})
 }

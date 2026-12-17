@@ -180,3 +180,46 @@ func TestRunMakesVideoCoverWithFFmpeg(t *testing.T) {
 		t.Errorf("cover is not a JPEG (%d bytes)", len(b))
 	}
 }
+
+func TestAutoDownloadRules(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.New(t)
+	now := time.Now()
+	src := &fakeSource{items: []db.Item{
+		{Platform: "tiktok", ExternalID: "new-video", URL: "u1", MediaType: "video", PostedAt: now.Add(-time.Hour)},
+		{Platform: "tiktok", ExternalID: "old-video", URL: "u2", MediaType: "video", PostedAt: now.AddDate(0, 0, -30)},
+		{Platform: "tiktok", ExternalID: "new-image", URL: "u3", MediaType: "image", PostedAt: now.Add(-time.Hour)},
+		{Platform: "tiktok", ExternalID: "undated-video", URL: "u4", MediaType: "video"},
+	}}
+	rec := &recorder{}
+	s := New(d, map[string]sources.Source{"tiktok": src}, rec, "")
+	w, err := d.CreateWatch(ctx, db.Watch{Platform: "tiktok", Query: "#cat", IntervalMinutes: 60, MaxItems: 10, Enabled: true,
+		AutoDownload: true, AutoMedia: db.AutoMediaVideo, AutoMaxAgeDays: 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.Run(ctx, w.ID)
+	if err != nil || res.Found != 4 || res.AutoQueued != 2 || len(rec.ids) != 2 {
+		t.Fatalf("want new + undated videos only: %+v queued=%d %v", res, len(rec.ids), err)
+	}
+	if runs, _ := d.ListRuns(ctx, w.ID, 1); len(runs) != 1 || runs[0].AutoQueued != 2 {
+		t.Fatalf("run should record 2 auto downloads: %+v", runs)
+	}
+
+	// widening the rules picks up the rest on the next sync, without queueing twice
+	all, anyAge := db.AutoMediaAll, 0
+	if _, err := d.UpdateWatch(ctx, w.ID, db.WatchUpdate{AutoMedia: &all, AutoMaxAgeDays: &anyAge}); err != nil {
+		t.Fatal(err)
+	}
+	if res, _ = s.Run(ctx, w.ID); res.AutoQueued != 2 || len(rec.ids) != 4 {
+		t.Fatalf("after widening: %+v queued=%d", res, len(rec.ids))
+	}
+
+	// switched off: nothing is queued
+	off := false
+	d.UpdateWatch(ctx, w.ID, db.WatchUpdate{AutoDownload: &off})
+	src.items = append(src.items, db.Item{Platform: "tiktok", ExternalID: "later", URL: "u5", MediaType: "video", PostedAt: now})
+	if res, _ = s.Run(ctx, w.ID); res.AutoQueued != 0 || len(rec.ids) != 4 {
+		t.Fatalf("auto download off: %+v queued=%d", res, len(rec.ids))
+	}
+}
