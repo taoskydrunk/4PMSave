@@ -104,6 +104,7 @@ func main() {
 		syncPlatforms = append(syncPlatforms, "facebook")
 		log.Printf("Facebook sync: on, Apify")
 	}
+	var igTokens *sources.InstagramTokens
 	switch {
 	case !cfg.InstagramEnabled:
 		log.Printf("Instagram sync: off (INSTAGRAM_ENABLED=false)")
@@ -116,6 +117,13 @@ func main() {
 			log.Fatal(err)
 		}
 		ig.Edges, ig.MaxPages = edges, cfg.InstagramMaxPages
+		igTokens = sources.NewInstagramTokens(cfg.InstagramToken, cfg.InstagramVersion, cfg.InstagramAppID,
+			cfg.InstagramAppSecret, filepath.Join(cfg.DataDir, "instagram-token.json"), cfg.InstagramWarnDays)
+		ig.Tokens = igTokens
+		go igTokens.Run(ctx, 6*time.Hour)
+		if igTokens.AppID == "" || igTokens.AppSecret == "" {
+			log.Printf("Instagram token: auto refresh off (set INSTAGRAM_APP_ID and INSTAGRAM_APP_SECRET); the app still warns %d days before it expires", cfg.InstagramWarnDays)
+		}
 		srcs["instagram"] = ig
 		syncPlatforms = append(syncPlatforms, "instagram")
 		log.Printf("Instagram sync: on, Graph API %s (hashtags only, %s, up to %d pages each)", cfg.InstagramVersion, strings.Join(edges, "+"), cfg.InstagramMaxPages)
@@ -143,6 +151,9 @@ func main() {
 		Downloads:     dl,
 		DownloadDir:   cfg.DownloadDir,
 		ThumbDir:      thumbDir,
+	}
+	if igTokens != nil {
+		srv.InstagramToken = igTokens
 	}
 	httpSrv := &http.Server{Addr: cfg.Addr, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {

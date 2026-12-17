@@ -64,6 +64,12 @@ make run            # = docker compose up -d --wait แล้ว go run ./cmd/4p
 4. หา Instagram user id: เรียก `me/accounts?fields=instagram_business_account` ใน Explorer แล้วใช้ค่า `instagram_business_account.id`
 5. ใส่ใน `.env`: `INSTAGRAM_ENABLED=true`, `INSTAGRAM_TOKEN=...`, `INSTAGRAM_USER_ID=...` แล้วรีสตาร์ท
 
+### อายุ token
+
+- แอปตรวจ token ตอนเปิดและทุก 6 ชม. (ผ่าน `debug_token`) ถ้าเหลือไม่ถึง `INSTAGRAM_TOKEN_WARN_DAYS` วัน (ค่าเริ่มต้น 7) หรือหมดแล้ว จะมีแถบเตือนด้านบนหน้าเว็บ ถ้า sync เจอ token ถูกปฏิเสธ แถบจะขึ้นทันที
+- **ต่ออายุอัตโนมัติ:** ใส่ `INSTAGRAM_APP_ID` และ `INSTAGRAM_APP_SECRET` (App settings > Basic) เมื่อ token เหลือไม่ถึง 20 วัน แอปจะแลก token ใหม่ (`fb_exchange_token`) เก็บไว้ที่ `DATA_DIR/instagram-token.json` (สิทธิ์ 0600) โดยไม่แก้ `.env` ถ้าใส่ token ใหม่ใน `.env` เอง แอปจะใช้ตัวใน `.env`
+- ข้อจำกัดของ Meta: ต่ออายุได้เฉพาะ token ที่ยังไม่หมด และ "สิทธิ์เข้าถึงข้อมูล" (data access) มีอายุ 90 วันนับจากที่ล็อกอินกด Generate token ต่ออายุอัตโนมัติไม่ได้ ใกล้ครบแอปจะเตือนให้สร้าง token ใหม่ใน Graph API Explorer
+
 ถ้า sync แล้วเจอ error เรื่อง permission แปลว่า app ต้องได้สิทธิ์ "Instagram Public Content Access" ซึ่งเอกสาร Meta ระบุว่าต้องผ่าน App Review และยืนยันธุรกิจ ถ้า token หมดอายุ error จะบอกให้สร้างใหม่
 
 ## ข้อควรรู้
