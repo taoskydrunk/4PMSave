@@ -113,6 +113,9 @@ func (s *Syncer) scheduler(ctx context.Context) {
 }
 
 func (s *Syncer) worker(ctx context.Context) {
+	if err := s.Dedupe(ctx); err != nil && ctx.Err() == nil {
+		log.Printf("dedupe: %v", err)
+	}
 	var lastPlatform string
 	var lastEnd time.Time
 	for {
@@ -203,6 +206,9 @@ func (s *Syncer) Run(ctx context.Context, id int64) (Result, error) {
 			// also covers items synced before this existed, while the video link still works
 			s.saveVideoFrame(ctx, itemID, it)
 		}
+	}
+	if err := s.Dedupe(ctx); err != nil {
+		log.Printf("dedupe: %v", err)
 	}
 	return Result{Found: len(ids), New: newCount, AutoQueued: queued}, searchErr
 }

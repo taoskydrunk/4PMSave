@@ -55,6 +55,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/items", s.items)
 	mux.HandleFunc("GET /api/items/{id}/thumb", s.thumb)
 	mux.HandleFunc("POST /api/items/{id}/save", s.save)
+	mux.HandleFunc("POST /api/items/{id}/split", s.splitDup)
 	mux.HandleFunc("GET /api/saves/{id}", s.getSave)
 	mux.HandleFunc("GET /api/saves/{id}/files", s.listFiles)
 	mux.HandleFunc("GET /api/saves/{id}/files/{n}", s.serveFile)
@@ -101,6 +102,7 @@ func (s *Server) items(w http.ResponseWriter, r *http.Request) {
 	f := db.ItemFilter{
 		Query: q.Get("q"), Platform: q.Get("platform"), WatchID: watchID, Status: q.Get("status"),
 		OnlyNew: q.Get("new") == "1", Sort: q.Get("sort"), Limit: limit, Author: q.Get("author"),
+		SplitDups: q.Get("dups") == "split",
 	}
 	var err error
 	if f.From, err = parseDay(q.Get("from"), 0); err != nil {
@@ -146,6 +148,23 @@ func (s *Server) items(w http.ResponseWriter, r *http.Request) {
 		resp["watches"] = out
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// splitDup undoes a wrong merge: the item becomes its own card and is never
+// merged again.
+func (s *Server) splitDup(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	if err := s.DB.SplitDup(r.Context(), id); errors.Is(err, db.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, "item not found")
+		return
+	} else if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) thumb(w http.ResponseWriter, r *http.Request) {
