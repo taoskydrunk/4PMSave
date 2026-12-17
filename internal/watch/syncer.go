@@ -113,6 +113,9 @@ func (s *Syncer) scheduler(ctx context.Context) {
 }
 
 func (s *Syncer) worker(ctx context.Context) {
+	if err := s.Dedupe(ctx); err != nil && ctx.Err() == nil {
+		log.Printf("dedupe: %v", err)
+	}
 	var lastPlatform string
 	var lastEnd time.Time
 	for {
@@ -201,6 +204,9 @@ func (s *Syncer) Run(ctx context.Context, id int64) (Result, error) {
 				s.Downloads.Enqueue(sv.ID)
 			}
 		}
+	}
+	if err := s.Dedupe(ctx); err != nil {
+		log.Printf("dedupe: %v", err)
 	}
 	return Result{Found: len(ids), New: newCount}, searchErr
 }

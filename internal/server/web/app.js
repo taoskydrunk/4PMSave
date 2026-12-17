@@ -61,7 +61,9 @@ function renderCard(item, local) {
   const a = card.querySelector(".thumb");
   const img = card.querySelector("img");
   img.onerror = () => img.remove();
-  card.querySelector(".type").textContent = `${item.platform} · ${item.media_type === "image" ? "รูป" : "วิดีโอ"}`;
+  const platforms = [item.platform, ...(item.also_on || []).map((a) => a.platform)];
+  card.querySelector(".type").textContent = `${[...new Set(platforms)].join(" + ")} · ${item.media_type === "image" ? "รูป" : "วิดีโอ"}`;
+  renderAlso(card.querySelector(".also"), item);
   card.querySelector(".new").hidden = !item.is_new;
   if (local && item.save && item.save.status === "done") {
     // library: preview and open the downloaded file, not the original post
@@ -102,6 +104,35 @@ function renderCard(item, local) {
   return card;
 }
 
+// the same clip on other platforms: open it there, or split it off when the
+// automatic match was wrong
+function renderAlso(box, item) {
+  const alts = item.also_on || [];
+  box.hidden = !alts.length;
+  box.replaceChildren();
+  if (!alts.length) return;
+  box.append("คลิปเดียวกันบน ");
+  for (const a of alts) {
+    const link = document.createElement("a");
+    link.href = a.url; link.target = "_blank"; link.rel = "noopener noreferrer";
+    link.textContent = a.platform + (a.saved ? " ✓" : "");
+    link.title = a.saved ? "บันทึกโพสต์นี้ไว้แล้ว" : "";
+    const split = document.createElement("button");
+    split.className = "split"; split.textContent = "✕";
+    split.title = "ไม่ใช่คลิปเดียวกัน: แยกเป็นการ์ดของตัวเอง";
+    split.onclick = async () => {
+      split.disabled = true;
+      try { await api(`/api/items/${a.id}/split`, { method: "POST" }); refreshCurrent(); }
+      catch (e) { box.closest(".card").querySelector(".err").textContent = e.message; split.disabled = false; }
+    };
+    box.append(link, split, " ");
+  }
+}
+
+function refreshCurrent() {
+  if (!$("#library-view").hidden) loadLibrary(); else doSearch();
+}
+
 function render(grid, items, local = false) {
   grid.replaceChildren(...items.map((it) => renderCard(it, local)));
 }
@@ -115,6 +146,7 @@ async function doSearch(ev) {
   const platform = $("#platform").value;
   const params = new URLSearchParams({ q, platform, sort: $("#search-sort").value });
   if ($("#only-new").checked) params.set("new", "1");
+  if ($("#split-dups").checked) params.set("dups", "split");
   try {
     const res = await api("/api/items?" + params);
     render($("#search-grid"), res.items);

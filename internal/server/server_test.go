@@ -269,3 +269,39 @@ func TestServeSavedFile(t *testing.T) {
 		t.Fatalf("folder first file: %q", rr.Body)
 	}
 }
+
+func TestSplitDupAPI(t *testing.T) {
+	ctx := context.Background()
+	d := dbtest.New(t)
+	h := (&Server{DB: d, Platforms: []string{"tiktok", "instagram"}, Syncer: &fakeSyncer{}, Downloads: nopEnqueuer{}}).Handler()
+	now := time.Now()
+	ids, _, err := d.UpsertItems(ctx, []db.Item{
+		{Platform: "tiktok", ExternalID: "1", URL: "https://t/1", MediaType: "video", PostedAt: now},
+		{Platform: "instagram", ExternalID: "2", URL: "https://i/2", MediaType: "video", PostedAt: now},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.MarkDupChecked(ctx, ids[1], ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	var res struct{ Items []db.Item }
+	json.Unmarshal(call(t, h, "GET", "/api/items", "").Body.Bytes(), &res)
+	if len(res.Items) != 1 || len(res.Items[0].AlsoOn) != 1 {
+		t.Fatalf("merged: %+v", res.Items)
+	}
+	json.Unmarshal(call(t, h, "GET", "/api/items?dups=split", "").Body.Bytes(), &res)
+	if len(res.Items) != 2 {
+		t.Fatalf("split view: %+v", res.Items)
+	}
+	if rr := call(t, h, "POST", "/api/items/"+strconv.FormatInt(ids[1], 10)+"/split", ""); rr.Code != http.StatusNoContent {
+		t.Fatalf("split: %d %s", rr.Code, rr.Body)
+	}
+	if rr := call(t, h, "POST", "/api/items/999999/split", ""); rr.Code != http.StatusNotFound {
+		t.Fatalf("missing: %d", rr.Code)
+	}
+	json.Unmarshal(call(t, h, "GET", "/api/items", "").Body.Bytes(), &res)
+	if len(res.Items) != 2 {
+		t.Fatalf("after split: %+v", res.Items)
+	}
+}
